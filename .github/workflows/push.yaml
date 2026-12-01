@@ -54,8 +54,10 @@ jobs:
               - 'Dockerfile'
             agent-opencode:
               - 'agents/opencode/**'
+              - 'agents/Makefile'
             agent-devbox:
               - 'agents/devbox/**'
+              - 'agents/Makefile'
             agent-attach:
               - 'agents/attach/**'
             helm:
@@ -250,6 +252,10 @@ jobs:
         id: opencode-version
         run: echo "version=$(grep '^OPENCODE_VERSION' agents/Makefile | head -1 | sed 's/.*?= *//')" >> "$GITHUB_OUTPUT"
 
+      - name: Extract RTK_VERSION from agents/Makefile
+        id: rtk-version
+        run: echo "version=$(grep '^RTK_VERSION' agents/Makefile | head -1 | sed 's/.*?= *//')" >> "$GITHUB_OUTPUT"
+
       - name: Build and push opencode agent
         uses: docker/build-push-action@v7
         with:
@@ -260,6 +266,7 @@ jobs:
           cache-to: type=gha,mode=max
           build-args: |
             OPENCODE_VERSION=${{ steps.opencode-version.outputs.version }}
+            RTK_VERSION=${{ steps.rtk-version.outputs.version }}
           tags: |
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:latest
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ github.sha }}
@@ -292,6 +299,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Extract RTK_VERSION from agents/Makefile
+        id: rtk-version
+        run: echo "version=$(grep '^RTK_VERSION' agents/Makefile | head -1 | sed 's/.*?= *//')" >> "$GITHUB_OUTPUT"
+
       - name: Build and push devbox agent
         uses: docker/build-push-action@v7
         with:
@@ -300,6 +311,8 @@ jobs:
           push: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          build-args: |
+            RTK_VERSION=${{ steps.rtk-version.outputs.version }}
           tags: |
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:latest
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ github.sha }}

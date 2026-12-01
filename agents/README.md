@@ -6,10 +6,10 @@ This guide explains how to build custom executor images for KubeOpenCode.
 
 KubeOpenCode uses a **two-container pattern** for executing AI-powered tasks:
 
-1. **OpenCode Image** (Init Container): Contains the OpenCode CLI, copies it to a shared volume
-2. **Executor Image** (Worker Container): User's development environment that uses the OpenCode tool
+1. **OpenCode Image** (Init Container): Contains the OpenCode CLI and `rtk` (Rust Token Killer) binaries, copies both to a shared `/tools` volume
+2. **Executor Image** (Worker Container): User's development environment that uses the OpenCode tool (and optionally `rtk`)
 
-This design separates the AI tool (OpenCode) from the execution environment, allowing users to bring their own toolsets while using a single, maintained AI agent.
+This design separates the AI tool (OpenCode) from the execution environment, allowing users to bring their own toolsets while using a single, maintained AI agent. Because `/tools` is prepended to `PATH`, every executor image also receives `rtk` by default; command-rewriting hooks remain opt-in via an OpenCode plugin (e.g., `opencode-rtk-plugin` in `spec.plugins`).
 
 ## Architecture
 
@@ -50,7 +50,7 @@ This design separates the AI tool (OpenCode) from the execution environment, all
 
 | Image | Purpose | Container Type |
 |-------|---------|----------------|
-| `opencode` | OpenCode CLI (AI agent) | Init Container |
+| `opencode` | OpenCode CLI + `rtk` binary | Init Container |
 | `devbox` | Universal development environment | Worker (Executor) |
 | `attach` | Lightweight image for Server mode `--attach` | Worker (Server mode) |
 
@@ -84,6 +84,7 @@ The universal devbox image (`kubeopencode-agent-devbox`) provides a comprehensiv
 | gcc, g++ | C/C++ compilers |
 | jq | JSON processor |
 | yq | YAML processor |
+| rtk | Rust Token Killer CLI (token-optimized command proxy; hooks opt-in via plugin) |
 | vim, nano | Text editors |
 | tree, htop | Utilities |
 

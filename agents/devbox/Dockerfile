@@ -63,6 +63,20 @@ RUN for i in $(seq 1 $RETRY_COUNT); do \
       && break || { echo "Retry $i/$RETRY_COUNT failed, waiting ${RETRY_DELAY}s..."; sleep $RETRY_DELAY; }; \
     done
 
+# === rtk (Rust Token Killer) ===
+# Pre-installed static binary for token-optimized CLI output; hooks are opt-in via OpenCode plugin.
+ARG RTK_VERSION=1.3.0
+RUN for i in $(seq 1 $RETRY_COUNT); do \
+      ARCH=$(dpkg --print-architecture | sed 's/amd64/x86_64/' | sed 's/arm64/aarch64/') \
+      && curl -fsSL "https://github.com/rtk-ai/rtk/releases/download/v${RTK_VERSION}/rtk-${ARCH}-unknown-linux-musl.tar.gz" -o /tmp/rtk.tar.gz \
+      && tar -xzf /tmp/rtk.tar.gz -C /tmp rtk \
+      && mv /tmp/rtk /usr/local/bin/rtk \
+      && chmod +x /usr/local/bin/rtk \
+      && rm -f /tmp/rtk.tar.gz \
+      && rtk --version \
+      && break || { echo "Retry $i/$RETRY_COUNT failed, waiting ${RETRY_DELAY}s..."; sleep $RETRY_DELAY; }; \
+    done
+
 # === kubectl ===
 RUN for i in $(seq 1 $RETRY_COUNT); do \
       ARCH=$(dpkg --print-architecture | sed 's/aarch64/arm64/' | sed 's/x86_64/amd64/') \

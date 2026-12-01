@@ -14,6 +14,9 @@ NO_CACHE_FLAG := $(if $(NO_CACHE),--no-cache,)
 # OpenCode version for opencode agent (usage: make AGENT=opencode OPENCODE_VERSION=2.3.2 build)
 OPENCODE_VERSION ?= 2.3.2
 
+# RTK (Rust Token Killer) version bundled into opencode and devbox agents
+RTK_VERSION ?= 1.3.0
+
 # Image URL configuration
 IMG_REGISTRY ?= ghcr.io
 IMG_ORG ?= kubeopencode
@@ -65,7 +68,9 @@ build: ## Build agent docker image (AGENT=opencode|devbox|attach)
 		exit 1; \
 	fi
 	@if [ "$(AGENT)" = "opencode" ]; then \
-		docker build --network=host $(NO_CACHE_FLAG) --build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) -t $(IMG) $(AGENT)/; \
+		docker build --network=host $(NO_CACHE_FLAG) --build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) --build-arg RTK_VERSION=$(RTK_VERSION) -t $(IMG) $(AGENT)/; \
+	elif [ "$(AGENT)" = "devbox" ]; then \
+		docker build --network=host $(NO_CACHE_FLAG) --build-arg BASE_IMAGE=$(BASE_IMG) --build-arg RTK_VERSION=$(RTK_VERSION) -t $(IMG) $(AGENT)/; \
 	else \
 		docker build --network=host $(NO_CACHE_FLAG) --build-arg BASE_IMAGE=$(BASE_IMG) -t $(IMG) $(AGENT)/; \
 	fi
@@ -90,6 +95,16 @@ buildx: ## Build and push agent image for multiple architectures
 		docker buildx build \
 			$(NO_CACHE_FLAG) \
 			--build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) \
+			--build-arg RTK_VERSION=$(RTK_VERSION) \
+			--platform=$(PLATFORMS) \
+			--tag $(IMG) \
+			--push \
+			$(AGENT)/; \
+	elif [ "$(AGENT)" = "devbox" ]; then \
+		docker buildx build \
+			$(NO_CACHE_FLAG) \
+			--build-arg BASE_IMAGE=$(BASE_IMG) \
+			--build-arg RTK_VERSION=$(RTK_VERSION) \
 			--platform=$(PLATFORMS) \
 			--tag $(IMG) \
 			--push \
