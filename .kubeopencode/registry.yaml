@@ -1,0 +1,38 @@
+apiVersion: kubeopencode.io/v1alpha1
+kind: Registry
+metadata:
+  name: kubeopencode-catalog
+  namespace: tenant-kubeopencode
+  labels:
+    app.kubernetes.io/part-of: kubeopencode
+    app.kubernetes.io/component: registry
+spec:
+  checkInterval: 10m
+
+  images:
+    - name: devbox
+      image: "ghcr.io/xnok/kubeopencode-agent-devbox:latest"
+      metadata:
+        description: "General-purpose development environment with Go, Node, Python, Kubernetes tools, and rtk"
+        category: executor
+        tags: [general, multi-language, golang, typescript]
+        tools: [git, make, curl, jq, yq, rtk, kubectl, helm, go, node, python]
+        baseImage: "debian:bookworm-slim"
+        maintainer: "kubeopencode-team"
+    - name: opencode
+      image: "ghcr.io/xnok/kubeopencode-agent-opencode:latest"
+      metadata:
+        description: "OpenCode AI coding agent and RTK CLI init container (injects /tools/opencode and /tools/rtk)"
+        category: agent
+        tags: [opencode, rtk]
+        tools: [opencode, rtk]
+        maintainer: "kubeopencode-team"
+
+  plugins:
+    - name: rtk-token-optimizer
+      plugin:
+        name: "opencode-rtk-plugin@^0.1.10"
+        target: server
+      metadata:
+        description: "Routes shell commands through rtk (Rust Token Killer) to cut LLM token usage by 60-90%"
+        tags: [rtk, token-optimization, hooks]
