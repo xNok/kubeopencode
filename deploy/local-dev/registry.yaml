@@ -22,15 +22,16 @@ spec:
         description: "General-purpose development environment with Go, Node, Python, and common CLI tools"
         category: executor
         tags: [general, multi-language]
-        tools: [git, make, curl, jq, python, node, go]
-        baseImage: "ubuntu:22.04"
+        tools: [git, make, curl, jq, yq, rtk, python, node, go]
+        baseImage: "debian:bookworm-slim"
         maintainer: "kubeopencode-team"
     - name: opencode
       image: "ghcr.io/kubeopencode/kubeopencode-agent-opencode:latest"
       metadata:
-        description: "OpenCode AI coding agent init container"
+        description: "OpenCode AI coding agent and RTK CLI init container (injects /tools/opencode and /tools/rtk)"
         category: agent
-        tags: [opencode]
+        tags: [opencode, rtk]
+        tools: [opencode, rtk]
         maintainer: "kubeopencode-team"
 
   # Skills — Git-hosted SKILL.md sources
@@ -73,3 +74,12 @@ spec:
       metadata:
         description: "OpenTelemetry tracing and metrics for OpenCode"
         tags: [observability, tracing]
+    # Opt-in RTK hooks: the rtk binary is pre-installed by default in opencode/devbox images;
+    # attaching this plugin enables automatic command rewriting via OpenCode's shell hook.
+    - name: rtk-token-optimizer
+      plugin:
+        name: "opencode-rtk-plugin@^0.1.10"
+        target: server
+      metadata:
+        description: "Routes shell commands through rtk (Rust Token Killer) to cut LLM token usage by 60-90%"
+        tags: [rtk, token-optimization, hooks]
