@@ -8,8 +8,11 @@
 
 <p align="center">
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License"></a>
-  <a href="https://goreportcard.com/report/github.com/kubeopencode/kubeopencode"><img src="https://goreportcard.com/badge/github.com/kubeopencode/kubeopencode" alt="Go Report Card"></a>
+  <a href="https://goreportcard.com/report/github.com/xNok/kubeopencode"><img src="https://goreportcard.com/badge/github.com/xNok/kubeopencode" alt="Go Report Card"></a>
 </p>
+
+> [!IMPORTANT]
+> **Community-maintained fork.** The original [kubeopencode/kubeopencode](https://github.com/kubeopencode/kubeopencode) is no longer maintained. This fork ([xNok/kubeopencode](https://github.com/xNok/kubeopencode)) continues development and supports **OpenCode 2.x onward** (with backward compatibility for 1.x agents). Docs: <https://xnok.github.io/kubeopencode/> · [OpenCode 2.x Migration Guide](docs/opencode-2.x-migration.md)
 
 > **Note**: KubeOpenCode builds on the excellent [OpenCode](https://opencode.ai) AI agent. OpenCode is great for individual developers — KubeOpenCode makes it work for **teams and enterprises** by adding governance, shared agent configurations, scale, and enterprise infrastructure integration. This is an independent project, not affiliated with the OpenCode team.
 

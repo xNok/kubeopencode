@@ -11,10 +11,10 @@ const config: Config = {
     v4: true,
   },
 
-  url: 'https://kubeopencode.github.io',
+  url: 'https://xnok.github.io',
   baseUrl: '/kubeopencode/',
 
-  organizationName: 'kubeopencode',
+  organizationName: 'xNok',
   projectName: 'kubeopencode',
 
   onBrokenLinks: 'warn',
@@ -41,7 +41,7 @@ const config: Config = {
         docs: {
           sidebarPath: './sidebars.ts',
           editUrl:
-            'https://github.com/kubeopencode/kubeopencode/tree/main/website/',
+            'https://github.com/xNok/kubeopencode/tree/main/website/',
         },
         blog: {
           showReadingTime: true,
@@ -50,7 +50,7 @@ const config: Config = {
             xslt: true,
           },
           editUrl:
-            'https://github.com/kubeopencode/kubeopencode/tree/main/website/',
+            'https://github.com/xNok/kubeopencode/tree/main/website/',
           onInlineTags: 'warn',
           onInlineAuthors: 'warn',
           onUntruncatedBlogPosts: 'warn',
@@ -64,6 +64,12 @@ const config: Config = {
 
   themeConfig: {
     image: 'img/logo.png',
+    announcementBar: {
+      id: 'fork_notice',
+      content:
+        'This is a community-maintained fork of KubeOpenCode (the original <a href="https://github.com/kubeopencode/kubeopencode">kubeopencode/kubeopencode</a> is no longer maintained). It supports OpenCode 2.x onward. <a href="/kubeopencode/docs/operations/opencode-2.x-migration">Migration guide</a>.',
+      isCloseable: true,
+    },
     colorMode: {
       respectPrefersColorScheme: true,
     },
@@ -82,7 +88,7 @@ const config: Config = {
         },
         {to: '/blog', label: 'Blog', position: 'left'},
         {
-          href: 'https://github.com/kubeopencode/kubeopencode',
+          href: 'https://github.com/xNok/kubeopencode',
           label: 'GitHub',
           position: 'right',
         },
@@ -113,11 +119,11 @@ const config: Config = {
           items: [
             {
               label: 'GitHub Discussions',
-              href: 'https://github.com/kubeopencode/kubeopencode/discussions',
+              href: 'https://github.com/xNok/kubeopencode/discussions',
             },
             {
               label: 'GitHub Issues',
-              href: 'https://github.com/kubeopencode/kubeopencode/issues',
+              href: 'https://github.com/xNok/kubeopencode/issues',
             },
           ],
         },
@@ -130,7 +136,7 @@ const config: Config = {
             },
             {
               label: 'GitHub',
-              href: 'https://github.com/kubeopencode/kubeopencode',
+              href: 'https://github.com/xNok/kubeopencode',
             },
           ],
         },
