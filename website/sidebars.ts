@@ -39,6 +39,7 @@ const sidebars: SidebarsConfig = {
         'use-cases/agent-plugins',
         'use-cases/docker-in-docker',
         'use-cases/vscode-in-browser',
+        'use-cases/gitops-multi-tenant',
       ],
     },
     'architecture',
