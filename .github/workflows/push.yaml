@@ -19,6 +19,7 @@ env:
   IMG_REGISTRY: ghcr.io
   IMG_ORG: kubeopencode
   IMG_NAME: kubeopencode
+  COSIGN_VERSION: v2.4.1
 
 jobs:
   # Detect which paths changed to conditionally build images
@@ -174,9 +175,15 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -208,6 +215,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push kubeopencode
+        id: build-and-push
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -220,6 +228,12 @@ jobs:
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/${{ env.IMG_NAME }}:latest
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/${{ env.IMG_NAME }}:${{ github.sha }}
 
+      - name: Sign kubeopencode image with Cosign
+        run: |
+          ./scripts/ci/sign-oci-artifact.sh \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/${{ env.IMG_NAME }}:${{ github.sha }}" \
+            "${{ steps.build-and-push.outputs.digest }}"
+
   # Build and push opencode agent (only when agents/opencode changes)
   build-agent-opencode:
     name: Build Agent OpenCode
@@ -231,9 +245,15 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -257,6 +277,7 @@ jobs:
         run: echo "version=$(grep '^RTK_VERSION' agents/Makefile | head -1 | sed 's/.*?= *//')" >> "$GITHUB_OUTPUT"
 
       - name: Build and push opencode agent
+        id: build-and-push
         uses: docker/build-push-action@v7
         with:
           context: ./agents/opencode
@@ -271,6 +292,12 @@ jobs:
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:latest
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ github.sha }}
 
+      - name: Sign opencode agent image with Cosign
+        run: |
+          ./scripts/ci/sign-oci-artifact.sh \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ github.sha }}" \
+            "${{ steps.build-and-push.outputs.digest }}"
+
   # Build and push devbox agent (only when agents/devbox changes)
   build-agent-devbox:
     name: Build Agent Devbox
@@ -282,9 +309,15 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -304,6 +337,7 @@ jobs:
         run: echo "version=$(grep '^RTK_VERSION' agents/Makefile | head -1 | sed 's/.*?= *//')" >> "$GITHUB_OUTPUT"
 
       - name: Build and push devbox agent
+        id: build-and-push
         uses: docker/build-push-action@v7
         with:
           context: ./agents/devbox
@@ -317,6 +351,12 @@ jobs:
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:latest
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ github.sha }}
 
+      - name: Sign devbox agent image with Cosign
+        run: |
+          ./scripts/ci/sign-oci-artifact.sh \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ github.sha }}" \
+            "${{ steps.build-and-push.outputs.digest }}"
+
   # Build and push attach agent (only when agents/attach or opencode changes)
   # The attach image depends on opencode image (copies binary via COPY --from)
   build-agent-attach:
@@ -329,9 +369,15 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -347,6 +393,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push attach agent
+        id: build-and-push
         uses: docker/build-push-action@v7
         with:
           context: ./agents/attach
@@ -357,6 +404,12 @@ jobs:
           tags: |
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:latest
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ github.sha }}
+
+      - name: Sign attach agent image with Cosign
+        run: |
+          ./scripts/ci/sign-oci-artifact.sh \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ github.sha }}" \
+            "${{ steps.build-and-push.outputs.digest }}"
 
   # Push Helm chart (only when chart changes)
   push-helm-chart:
@@ -369,9 +422,15 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Install Helm
         run: |
@@ -382,7 +441,21 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u ${{ github.actor }} --password-stdin
 
       - name: Package and push Helm chart
+        id: push-chart
         run: |
           mkdir -p dist
           helm package charts/kubeopencode -d dist/
-          helm push dist/kubeopencode-*.tgz oci://ghcr.io/${{ env.IMG_ORG }}/helm-charts
+          HELM_OUTPUT=$(helm push dist/kubeopencode-*.tgz oci://ghcr.io/${{ env.IMG_ORG }}/helm-charts 2>&1 | tee /dev/stderr)
+          DIGEST=$(echo "$HELM_OUTPUT" | grep -oE 'sha256:[a-f0-9]{64}' | head -1)
+          if [ -z "$DIGEST" ]; then
+            echo "ERROR: failed to extract Helm chart digest from helm push output"
+            exit 1
+          fi
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Sign Helm chart OCI artifact with Cosign
+        run: |
+          CHART_VERSION=$(grep '^version:' charts/kubeopencode/Chart.yaml | awk '{print $2}')
+          ./scripts/ci/sign-oci-artifact.sh \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/helm-charts/kubeopencode:${CHART_VERSION}" \
+            "${{ steps.push-chart.outputs.digest }}"

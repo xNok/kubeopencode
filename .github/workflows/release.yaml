@@ -5,14 +5,21 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag with v prefix (e.g. v0.2.1)'
+        required: true
+        type: string
 
 env:
   GO_VERSION: "1.26"
   IMG_REGISTRY: ghcr.io
   IMG_ORG: kubeopencode
+  COSIGN_VERSION: v2.4.1
 
 jobs:
-  # Extract version from tag
+  # Extract version from tag or workflow_call input
   prepare:
     name: Prepare Release
     runs-on: ubuntu-latest
@@ -24,16 +31,19 @@ jobs:
       - name: Extract version from tag
         id: version
         run: |
-          TAG=${GITHUB_REF#refs/tags/}
-          VERSION=${TAG#v}
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          RAW_TAG="${{ inputs.tag }}"
+          if [ -z "$RAW_TAG" ]; then
+            RAW_TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          VERSION="${RAW_TAG#v}"
+          echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set image organization
         id: org
         run: echo "org=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
-  # Verify Chart.yaml appVersion matches the tag
+  # Verify Chart.yaml, package.json, and ui/package.json versions match the tag
   verify-versions:
     name: Verify Versions
     runs-on: ubuntu-latest
@@ -63,6 +73,18 @@ jobs:
             exit 1
           fi
           echo "Chart.yaml appVersion matches tag: $CHART_APP_VERSION"
+
+      - name: Verify root package.json version matches tag
+        run: |
+          if [ -f package.json ]; then
+            ROOT_VERSION=$(jq -r '.version' package.json)
+            EXPECTED_VERSION=${{ needs.prepare.outputs.version }}
+            if [ "$ROOT_VERSION" != "$EXPECTED_VERSION" ]; then
+              echo "ERROR: package.json version ($ROOT_VERSION) does not match tag ($EXPECTED_VERSION)"
+              exit 1
+            fi
+            echo "package.json version matches tag: $ROOT_VERSION"
+          fi
 
       - name: Sync ui/package.json version from tag
         run: cd ui && pnpm pkg set version=${{ needs.prepare.outputs.version }}
@@ -178,9 +200,9 @@ jobs:
       - name: Run e2e tests (${{ matrix.label }})
         run: make e2e-setup && make e2e-test-label LABEL="${{ matrix.label }}"
 
-  # Build and push kubeopencode image
+  # Build, push, and sign kubeopencode image
   build-kubeopencode:
-    name: Build KubeOpenCode
+    name: Build & Sign KubeOpenCode
     runs-on: ubuntu-latest
     needs: [prepare, verify-versions, unit-test, integration-test, e2e-test]
     env:
@@ -188,9 +210,18 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.build-and-push.outputs.digest }}
+      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:${{ needs.prepare.outputs.tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -222,6 +253,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push kubeopencode
+        id: build-and-push
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -237,9 +269,15 @@ jobs:
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:${{ needs.prepare.outputs.tag }}
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:latest
 
-  # Build and push opencode agent
+      - name: Sign kubeopencode image with Cosign
+        run: |
+          ./scripts/ci/sign-oci-artifact.sh \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:${{ needs.prepare.outputs.tag }}" \
+            "${{ steps.build-and-push.outputs.digest }}"
+
+  # Build, push, and sign opencode agent
   build-agent-opencode:
-    name: Build Agent OpenCode
+    name: Build & Sign Agent OpenCode
     runs-on: ubuntu-latest
     needs: [prepare, verify-versions, unit-test, integration-test, e2e-test]
     env:
@@ -247,9 +285,18 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.build-and-push.outputs.digest }}
+      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ needs.prepare.outputs.tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -268,7 +315,12 @@ jobs:
         id: opencode-version
         run: echo "version=$(grep '^OPENCODE_VERSION' agents/Makefile | head -1 | sed 's/.*?= *//')" >> "$GITHUB_OUTPUT"
 
+      - name: Extract RTK_VERSION from agents/Makefile
+        id: rtk-version
+        run: echo "version=$(grep '^RTK_VERSION' agents/Makefile | head -1 | sed 's/.*?= *//')" >> "$GITHUB_OUTPUT"
+
       - name: Build and push opencode agent
+        id: build-and-push
         uses: docker/build-push-action@v7
         with:
           context: ./agents/opencode
@@ -278,13 +330,20 @@ jobs:
           cache-to: type=gha,mode=max
           build-args: |
             OPENCODE_VERSION=${{ steps.opencode-version.outputs.version }}
+            RTK_VERSION=${{ steps.rtk-version.outputs.version }}
           tags: |
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ needs.prepare.outputs.tag }}
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:latest
 
-  # Build and push devbox agent
+      - name: Sign opencode agent image with Cosign
+        run: |
+          ./scripts/ci/sign-oci-artifact.sh \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ needs.prepare.outputs.tag }}" \
+            "${{ steps.build-and-push.outputs.digest }}"
+
+  # Build, push, and sign devbox agent
   build-agent-devbox:
-    name: Build Agent Devbox
+    name: Build & Sign Agent Devbox
     runs-on: ubuntu-latest
     needs: [prepare, verify-versions, unit-test, integration-test, e2e-test]
     env:
@@ -292,9 +351,18 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.build-and-push.outputs.digest }}
+      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ needs.prepare.outputs.tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -309,7 +377,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Extract RTK_VERSION from agents/Makefile
+        id: rtk-version
+        run: echo "version=$(grep '^RTK_VERSION' agents/Makefile | head -1 | sed 's/.*?= *//')" >> "$GITHUB_OUTPUT"
+
       - name: Build and push devbox agent
+        id: build-and-push
         uses: docker/build-push-action@v7
         with:
           context: ./agents/devbox
@@ -317,13 +390,21 @@ jobs:
           push: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          build-args: |
+            RTK_VERSION=${{ steps.rtk-version.outputs.version }}
           tags: |
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ needs.prepare.outputs.tag }}
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:latest
 
-  # Build and push attach agent (depends on opencode agent for COPY --from)
+      - name: Sign devbox agent image with Cosign
+        run: |
+          ./scripts/ci/sign-oci-artifact.sh \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ needs.prepare.outputs.tag }}" \
+            "${{ steps.build-and-push.outputs.digest }}"
+
+  # Build, push, and sign attach agent (depends on opencode agent for COPY --from)
   build-agent-attach:
-    name: Build Agent Attach
+    name: Build & Sign Agent Attach
     runs-on: ubuntu-latest
     needs: [prepare, build-agent-opencode]
     env:
@@ -331,9 +412,18 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.build-and-push.outputs.digest }}
+      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ needs.prepare.outputs.tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -349,6 +439,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push attach agent
+        id: build-and-push
         uses: docker/build-push-action@v7
         with:
           context: ./agents/attach
@@ -360,9 +451,15 @@ jobs:
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ needs.prepare.outputs.tag }}
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:latest
 
-  # Push Helm chart
+      - name: Sign attach agent image with Cosign
+        run: |
+          ./scripts/ci/sign-oci-artifact.sh \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ needs.prepare.outputs.tag }}" \
+            "${{ steps.build-and-push.outputs.digest }}"
+
+  # Package, push, and sign Helm chart
   push-helm-chart:
-    name: Push Helm Chart
+    name: Push & Sign Helm Chart
     runs-on: ubuntu-latest
     needs: [prepare, build-kubeopencode]
     env:
@@ -370,9 +467,18 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.push-chart.outputs.digest }}
+      chart: oci://${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/helm-charts/kubeopencode:${{ needs.prepare.outputs.version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Install Helm
         run: |
@@ -383,12 +489,76 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u ${{ github.actor }} --password-stdin
 
       - name: Package and push Helm chart
+        id: push-chart
         run: |
           mkdir -p dist
           helm package charts/kubeopencode -d dist/
-          helm push dist/kubeopencode-*.tgz oci://ghcr.io/${{ env.IMG_ORG }}/helm-charts
+          HELM_OUTPUT=$(helm push dist/kubeopencode-*.tgz oci://ghcr.io/${{ env.IMG_ORG }}/helm-charts 2>&1 | tee /dev/stderr)
+          DIGEST=$(echo "$HELM_OUTPUT" | grep -oE 'sha256:[a-f0-9]{64}' | head -1)
+          if [ -z "$DIGEST" ]; then
+            echo "ERROR: failed to extract Helm chart digest from helm push output"
+            exit 1
+          fi
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
-  # Create GitHub Release
+      - name: Sign Helm chart OCI artifact with Cosign
+        run: |
+          ./scripts/ci/sign-oci-artifact.sh \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/helm-charts/kubeopencode:${{ needs.prepare.outputs.version }}" \
+            "${{ steps.push-chart.outputs.digest }}"
+
+  # Cross-compile kubeoc CLI binaries, generate checksums, and sign with Cosign
+  build-cli:
+    name: Build & Sign CLI Binaries
+    runs-on: ubuntu-latest
+    needs: [prepare, verify-versions, unit-test, integration-test, e2e-test]
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Build kubeoc CLI tarballs
+        run: |
+          mkdir -p dist
+          TAG="${{ needs.prepare.outputs.tag }}"
+          BUILD_DATE="$(date -u '+%Y-%m-%d_%H:%M:%S')"
+          LDFLAGS="-s -w -X main.Version=${TAG} -X main.GitCommit=${GITHUB_SHA::7} -X main.BuildDate=${BUILD_DATE}"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            STAGE_DIR="dist/stage-${GOOS}-${GOARCH}"
+            mkdir -p "${STAGE_DIR}"
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -ldflags "${LDFLAGS}" -o "${STAGE_DIR}/kubeoc" ./cmd/kubeoc
+            tar -C "${STAGE_DIR}" -czf "dist/kubeoc_${TAG}_${GOOS}_${GOARCH}.tar.gz" kubeoc
+            rm -rf "${STAGE_DIR}"
+          done
+          (cd dist && sha256sum kubeoc_*.tar.gz > checksums.txt)
+
+      - name: Sign CLI checksums with Cosign
+        run: |
+          cosign sign-blob --yes --bundle dist/checksums.txt.sigstore.json dist/checksums.txt
+
+      - name: Upload CLI release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-dist
+          path: dist/
+          retention-days: 1
+
+  # Create GitHub Release with signed artifact manifest and changelog notes
   github-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
@@ -399,18 +569,148 @@ jobs:
       - build-agent-devbox
       - build-agent-attach
       - push-helm-chart
+      - build-cli
     permissions:
       contents: write
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.8.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Download CLI release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: cli-dist
+          path: dist
+
+      - name: Generate and sign release artifact manifest
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          REPO_OWNER: ${{ needs.prepare.outputs.org }}
+          KUBEOPENCODE_IMAGE: ${{ needs.build-kubeopencode.outputs.image }}
+          KUBEOPENCODE_DIGEST: ${{ needs.build-kubeopencode.outputs.digest }}
+          OPENCODE_IMAGE: ${{ needs.build-agent-opencode.outputs.image }}
+          OPENCODE_DIGEST: ${{ needs.build-agent-opencode.outputs.digest }}
+          DEVBOX_IMAGE: ${{ needs.build-agent-devbox.outputs.image }}
+          DEVBOX_DIGEST: ${{ needs.build-agent-devbox.outputs.digest }}
+          ATTACH_IMAGE: ${{ needs.build-agent-attach.outputs.image }}
+          ATTACH_DIGEST: ${{ needs.build-agent-attach.outputs.digest }}
+          HELM_CHART: ${{ needs.push-helm-chart.outputs.chart }}
+          HELM_DIGEST: ${{ needs.push-helm-chart.outputs.digest }}
+        run: |
+          python3 - <<'PY' > dist/release-artifacts.json
+          import glob, json, os
+
+          cli_files = sorted(os.path.basename(p) for p in glob.glob("dist/kubeoc_*.tar.gz"))
+          manifest = {
+              "version": os.environ["RELEASE_VERSION"],
+              "tag": os.environ["RELEASE_TAG"],
+              "commit": os.environ["GITHUB_SHA"],
+              "images": [
+                  {"name": "kubeopencode", "ref": os.environ["KUBEOPENCODE_IMAGE"], "digest": os.environ["KUBEOPENCODE_DIGEST"], "platforms": ["linux/amd64", "linux/arm64"], "signed": True},
+                  {"name": "kubeopencode-agent-opencode", "ref": os.environ["OPENCODE_IMAGE"], "digest": os.environ["OPENCODE_DIGEST"], "platforms": ["linux/amd64", "linux/arm64"], "signed": True},
+                  {"name": "kubeopencode-agent-devbox", "ref": os.environ["DEVBOX_IMAGE"], "digest": os.environ["DEVBOX_DIGEST"], "platforms": ["linux/amd64", "linux/arm64"], "signed": True},
+                  {"name": "kubeopencode-agent-attach", "ref": os.environ["ATTACH_IMAGE"], "digest": os.environ["ATTACH_DIGEST"], "platforms": ["linux/amd64", "linux/arm64"], "signed": True},
+              ],
+              "helmChart": {
+                  "ref": os.environ["HELM_CHART"],
+                  "digest": os.environ["HELM_DIGEST"],
+                  "signed": True,
+              },
+              "cli": {
+                  "files": cli_files,
+                  "checksums": "checksums.txt",
+                  "checksumsBundle": "checksums.txt.sigstore.json",
+              },
+          }
+          print(json.dumps(manifest, indent=2))
+          PY
+          cosign sign-blob --yes --bundle dist/release-artifacts.json.sigstore.json dist/release-artifacts.json
+
+      - name: Build release notes from CHANGELOG.md
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          REPO_OWNER: ${{ needs.prepare.outputs.org }}
+          REPO_FULL: ${{ github.repository }}
+          KUBEOPENCODE_IMAGE: ${{ needs.build-kubeopencode.outputs.image }}
+          KUBEOPENCODE_DIGEST: ${{ needs.build-kubeopencode.outputs.digest }}
+          OPENCODE_IMAGE: ${{ needs.build-agent-opencode.outputs.image }}
+          OPENCODE_DIGEST: ${{ needs.build-agent-opencode.outputs.digest }}
+          DEVBOX_IMAGE: ${{ needs.build-agent-devbox.outputs.image }}
+          DEVBOX_DIGEST: ${{ needs.build-agent-devbox.outputs.digest }}
+          ATTACH_IMAGE: ${{ needs.build-agent-attach.outputs.image }}
+          ATTACH_DIGEST: ${{ needs.build-agent-attach.outputs.digest }}
+          HELM_CHART: ${{ needs.push-helm-chart.outputs.chart }}
+          HELM_DIGEST: ${{ needs.push-helm-chart.outputs.digest }}
+        run: |
+          python3 - <<'PY' > dist/release-notes.md
+          import os, re
+
+          version = os.environ["RELEASE_VERSION"]
+          tag = os.environ["RELEASE_TAG"]
+          repo_full = os.environ["REPO_FULL"]
+
+          if os.path.exists("CHANGELOG.md"):
+              content = open("CHANGELOG.md", encoding="utf-8").read()
+              m = re.search(rf"^## {re.escape(version)}\s*\n(.*?)(?=^## |\Z)", content, flags=re.M | re.S)
+              if m and m.group(1).strip():
+                  print(f"## What's Changed in {tag}\n")
+                  print(m.group(1).strip())
+                  print()
+
+          print("## Tracked & Signed Artifacts (Cosign Keyless)\n")
+          print("| Artifact | Reference | Digest |")
+          print("|----------|-----------|--------|")
+          for label, img_env, dig_env in [
+              ("Controller / Server", "KUBEOPENCODE_IMAGE", "KUBEOPENCODE_DIGEST"),
+              ("Agent OpenCode", "OPENCODE_IMAGE", "OPENCODE_DIGEST"),
+              ("Agent Devbox", "DEVBOX_IMAGE", "DEVBOX_DIGEST"),
+              ("Agent Attach", "ATTACH_IMAGE", "ATTACH_DIGEST"),
+              ("Helm Chart", "HELM_CHART", "HELM_DIGEST"),
+          ]:
+              print(f"| {label} | `{os.environ[img_env]}` | `{os.environ[dig_env]}` |")
+
+          print("\n### Verify Signatures\n")
+          print("```bash")
+          print(f"# Verify any container image or OCI Helm chart")
+          print(f"cosign verify \\")
+          print(f"  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\")
+          print(f"  --certificate-identity-regexp='https://github.com/{repo_full}/.github/workflows/.*' \\")
+          print(f"  {os.environ['KUBEOPENCODE_IMAGE']}@{os.environ['KUBEOPENCODE_DIGEST']}")
+          print()
+          print("# Verify CLI checksums and artifact manifest")
+          print("cosign verify-blob \\")
+          print("  --bundle checksums.txt.sigstore.json \\")
+          print("  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\")
+          print(f"  --certificate-identity-regexp='https://github.com/{repo_full}/.github/workflows/.*' \\")
+          print("  checksums.txt")
+          print("```")
+          PY
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create ${{ needs.prepare.outputs.tag }} \
-            --title "KubeOpenCode ${{ needs.prepare.outputs.tag }}" \
-            --generate-notes
+          RELEASE_ARGS=(
+            "${{ needs.prepare.outputs.tag }}"
+            --title "KubeOpenCode ${{ needs.prepare.outputs.tag }}"
+            --notes-file dist/release-notes.md
+          )
+          if [[ "${{ needs.prepare.outputs.tag }}" == *-* ]]; then
+            RELEASE_ARGS+=(--prerelease)
+          fi
+          gh release create "${RELEASE_ARGS[@]}" \
+            dist/kubeoc_*.tar.gz \
+            dist/checksums.txt \
+            dist/checksums.txt.sigstore.json \
+            dist/release-artifacts.json \
+            dist/release-artifacts.json.sigstore.json

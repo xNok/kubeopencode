@@ -53,6 +53,7 @@ const sidebars: SidebarsConfig = {
         'operations/opencode-2.x-migration',
       ],
     },
+    'changelog',
     'roadmap',
   ],
 };

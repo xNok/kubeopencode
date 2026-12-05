@@ -1,0 +1,16 @@
+{
+  "name": "kubeopencode",
+  "version": "0.2.0",
+  "private": true,
+  "license": "MIT",
+  "repository": "https://github.com/xNok/kubeopencode.git",
+  "devDependencies": {
+    "@changesets/cli": "^2.29.4"
+  },
+  "scripts": {
+    "changeset": "changeset",
+    "version-packages": "changeset version && ./scripts/sync-version.sh",
+    "publish-release": "./scripts/publish-release-tag.sh",
+    "sync-changelog": "./scripts/sync-changelog.sh"
+  }
+}
