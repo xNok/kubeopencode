@@ -6,16 +6,47 @@ This document describes how to release a new version of KubeOpenCode. It is desi
 
 A KubeOpenCode release produces the following artifacts:
 
-| Artifact | Registry | Example |
-|----------|----------|---------|
-| Controller image | `ghcr.io/kubeopencode/kubeopencode` | `:v0.1.0` |
-| Agent OpenCode image | `ghcr.io/kubeopencode/kubeopencode-agent-opencode` | `:v0.1.0` |
-| Agent Devbox image | `ghcr.io/kubeopencode/kubeopencode-agent-devbox` | `:v0.1.0` |
-| Agent Attach image | `ghcr.io/kubeopencode/kubeopencode-agent-attach` | `:v0.1.0` |
-| Helm chart | `oci://ghcr.io/kubeopencode/helm-charts/kubeopencode` | `0.1.0` |
-| GitHub Release | github.com/kubeopencode/kubeopencode/releases | `v0.1.0` |
+| Artifact | Registry / Location | Example | Signed |
+|----------|---------------------|---------|--------|
+| Controller / Server image | `ghcr.io/<org>/kubeopencode` | `:v0.2.0` | Cosign (keyless OIDC) |
+| Agent OpenCode image | `ghcr.io/<org>/kubeopencode-agent-opencode` | `:v0.2.0` | Cosign (keyless OIDC) |
+| Agent Devbox image | `ghcr.io/<org>/kubeopencode-agent-devbox` | `:v0.2.0` | Cosign (keyless OIDC) |
+| Agent Attach image | `ghcr.io/<org>/kubeopencode-agent-attach` | `:v0.2.0` | Cosign (keyless OIDC) |
+| Helm chart | `oci://ghcr.io/<org>/helm-charts/kubeopencode` | `0.2.0` | Cosign (keyless OIDC) |
+| `kubeoc` CLI tarballs | GitHub Release assets (`linux`/`darwin`, `amd64`/`arm64`) | `kubeoc_v0.2.0_linux_amd64.tar.gz` | `checksums.txt.sigstore.json` |
+| Artifact manifest | GitHub Release asset (`release-artifacts.json`) | `release-artifacts.json` | `release-artifacts.json.sigstore.json` |
+| Website Changelog | `website/docs/changelog.md` (synced from `CHANGELOG.md`) | `/docs/changelog` | — |
 
 All container images are built for `linux/amd64` and `linux/arm64`.
+
+## Automated Release Process (Changesets)
+
+Releases are managed hierarchically as a monorepo via [Changesets](https://github.com/changesets/changesets) (`.changeset/`, `pnpm-workspace.yaml`) and `.github/workflows/release-changeset.yaml`. Each component can be versioned independently or bumped together alongside the master `kubeopencode` version:
+
+| Package | Directory | Tag Format | Synced Files |
+|---|---|---|---|
+| `kubeopencode` (master) | `.` | `vX.Y.Z` | `Makefile`, `agents/Makefile`, `Chart.yaml` (`appVersion`), `ui/package.json`, `AGENTS.md`, `CHANGELOG.md` |
+| `@kubeopencode/helm-chart` | `charts/kubeopencode` | `helm-chart-vX.Y.Z` | `charts/kubeopencode/Chart.yaml` (`version`), `charts/kubeopencode/CHANGELOG.md` |
+| `@kubeopencode/agent-opencode` | `agents/opencode` | `agent-opencode-vX.Y.Z` | `agents/opencode/CHANGELOG.md` |
+| `@kubeopencode/agent-devbox` | `agents/devbox` | `agent-devbox-vX.Y.Z` | `agents/devbox/CHANGELOG.md` |
+| `@kubeopencode/agent-attach` | `agents/attach` | `agent-attach-vX.Y.Z` | `agents/attach/CHANGELOG.md` |
+
+### Image Tag & CI Policy
+- **`:latest`**: Updated **only** by `.github/workflows/release.yaml` after full E2E tests pass and Cosign signs the image digest.
+- **`:main` / `:<sha>`**: Built on pushes to `main` by `.github/workflows/push.yaml` (unit + integration tests only; Helm charts are not pushed on untagged commits).
+- **Pull Requests (`.github/workflows/pr.yaml`)**: Runs fast `unit-test` + `integration-test` by default; add the `run-e2e` label to a PR when you want the 4-way Kind E2E matrix to run pre-merge.
+
+### Workflow Steps
+1. **Add a changeset in your PR**:
+   ```bash
+   pnpm install
+   pnpm changeset
+   ```
+   Select the affected package(s) (`kubeopencode`, `@kubeopencode/helm-chart`, `@kubeopencode/agent-*`), choose the semver bump (`patch`, `minor`, `major`), write a concise summary, and commit `.changeset/<id>.md`.
+2. **Version PR (`chore(release): version packages`)**:
+   When PRs with changesets merge to `main`, `.github/workflows/release-changeset.yaml` automatically opens/updates a release PR that runs `pnpm run version-packages` (`changeset version && ./scripts/sync-version.sh`), updating `package.json` versions, `Chart.yaml`, `CHANGELOG.md` files, and `website/docs/changelog.md`.
+3. **Merge to publish**:
+   Merging the Version PR triggers `pnpm run publish-release` (`./scripts/publish-release-tag.sh`), pushes tag(s) only for packages whose version changed, and invokes `.github/workflows/release.yaml` to build, sign with Cosign, update `:latest`, and create GitHub Release(s) with `release-artifacts.json`. Pushing a manual `v*` tag triggers a full release of all components.
 
 ## Versioning Convention
 
@@ -200,6 +231,18 @@ helm install kubeopencode oci://ghcr.io/kubeopencode/helm-charts/kubeopencode \
   --namespace kubeopencode-system \
   --create-namespace \
   --dry-run
+
+# Verify Cosign signatures (keyless OIDC via GitHub Actions)
+cosign verify \
+  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp='https://github.com/<org>/kubeopencode/.github/workflows/.*' \
+  ghcr.io/<org>/kubeopencode:NEW_VERSION
+
+cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp='https://github.com/<org>/kubeopencode/.github/workflows/.*' \
+  checksums.txt
 ```
 
 ### Step 8: Update GitHub Release Notes
@@ -297,7 +340,12 @@ echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u $GITHUB_ACTOR --password-s
 | `charts/kubeopencode/Chart.yaml` | Helm chart `version` and `appVersion` |
 | `cmd/kubeopencode/main.go` | `Version`, `GitCommit`, `BuildDate` variables (set via ldflags) |
 | `Dockerfile` | `ARG VERSION` passed to Go ldflags at build time |
-| `.github/workflows/release.yaml` | Release workflow triggered by `v*` tags |
+| `.github/workflows/release-changeset.yaml` | Changesets PR automation & release trigger |
+| `.github/workflows/release.yaml` | Signed release pipeline (`workflow_call` & `v*` tags) |
+| `.changeset/` | Pending changeset entries and config |
+| `CHANGELOG.md` / `website/docs/changelog.md` | Release changelog synced to website UI |
+| `scripts/sync-version.sh` / `scripts/sync-changelog.sh` | Version & changelog sync helpers |
+| `scripts/ci/sign-oci-artifact.sh` | Keyless Cosign OCI signing helper |
 | `ui/package.json` | UI version (auto-synced by `make ui-build`) |
 | `AGENTS.md` | Project status version |
 

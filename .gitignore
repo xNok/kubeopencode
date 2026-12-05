@@ -24,6 +24,7 @@ cover.out
 
 # Temporary output (release verification, etc.)
 .output/
+.release-plan.json
 
 # Node
 node_modules/

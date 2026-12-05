@@ -86,6 +86,7 @@ const config: Config = {
           position: 'left',
           label: 'Docs',
         },
+        {to: '/docs/changelog', label: 'Changelog', position: 'left'},
         {to: '/blog', label: 'Blog', position: 'left'},
         {
           href: 'https://github.com/xNok/kubeopencode',
@@ -130,6 +131,10 @@ const config: Config = {
         {
           title: 'More',
           items: [
+            {
+              label: 'Changelog',
+              to: '/docs/changelog',
+            },
             {
               label: 'Blog',
               to: '/blog',
