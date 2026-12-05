@@ -1,0 +1,4 @@
+# Changesets / monorepo metadata should not be packaged in the Helm chart
+package.json
+CHANGELOG.md
+.DS_Store

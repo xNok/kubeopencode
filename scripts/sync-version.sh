@@ -6,36 +6,43 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
-VERSION="$(node -p "require('./package.json').version")"
-if [[ -z "${VERSION}" || "${VERSION}" == "undefined" ]]; then
-  echo "ERROR: could not read version from package.json" >&2
+CORE_VERSION="$(node -p "require('./package.json').version")"
+CHART_VERSION="$(node -p "require('./charts/kubeopencode/package.json').version")"
+
+if [[ -z "${CORE_VERSION}" || "${CORE_VERSION}" == "undefined" ]]; then
+  echo "ERROR: could not read core version from package.json" >&2
   exit 1
 fi
-TAG="v${VERSION}"
+if [[ -z "${CHART_VERSION}" || "${CHART_VERSION}" == "undefined" ]]; then
+  echo "ERROR: could not read chart version from charts/kubeopencode/package.json" >&2
+  exit 1
+fi
 
-echo "Synchronizing repository files to version ${VERSION} (${TAG})..."
+CORE_TAG="v${CORE_VERSION}"
 
-# 1. Makefile and agents/Makefile (VERSION ?= vX.Y.Z)
-sed -i -E "s|^VERSION \?= .*|VERSION ?= ${TAG}|" Makefile
-sed -i -E "s|^VERSION \?= .*|VERSION ?= ${TAG}|" agents/Makefile
+echo "Synchronizing repository files (core=${CORE_TAG}, helm-chart=${CHART_VERSION})..."
 
-# 2. Helm Chart (version: X.Y.Z, appVersion: "vX.Y.Z")
-sed -i -E "s|^version: .*|version: ${VERSION}|" charts/kubeopencode/Chart.yaml
-sed -i -E "s|^appVersion: .*|appVersion: \"${TAG}\"|" charts/kubeopencode/Chart.yaml
+# 1. Makefile and agents/Makefile default VERSION
+sed -i -E "s|^VERSION \?= .*|VERSION ?= ${CORE_TAG}|" Makefile
+sed -i -E "s|^VERSION \?= .*|VERSION ?= ${CORE_TAG}|" agents/Makefile
 
-# 3. UI package.json (version: X.Y.Z)
+# 2. Helm Chart (independent chart version + core appVersion)
+sed -i -E "s|^version: .*|version: ${CHART_VERSION}|" charts/kubeopencode/Chart.yaml
+sed -i -E "s|^appVersion: .*|appVersion: \"${CORE_TAG}\"|" charts/kubeopencode/Chart.yaml
+
+# 3. UI package.json (tracks core version)
 node -e '
 const fs = require("fs");
 const path = "ui/package.json";
 const pkg = JSON.parse(fs.readFileSync(path, "utf8"));
 pkg.version = process.argv[1];
 fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");
-' "${VERSION}"
+' "${CORE_VERSION}"
 
 # 4. AGENTS.md Project Status version
-sed -i -E "s|^- \*\*Version\*\*: .*|- **Version**: ${TAG}|" AGENTS.md
+sed -i -E "s|^- \*\*Version\*\*: .*|- **Version**: ${CORE_TAG}|" AGENTS.md
 
-# 5. Sync CHANGELOG.md -> website/docs/changelog.md
+# 5. Sync root + package CHANGELOG.md files -> website/docs/changelog.md
 "${ROOT_DIR}/scripts/sync-changelog.sh"
 
-echo "Version sync complete: ${TAG}"
+echo "Version sync complete: core=${CORE_TAG}, helm-chart=${CHART_VERSION}"

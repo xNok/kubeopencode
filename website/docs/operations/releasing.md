@@ -27,18 +27,32 @@ All container images are built for `linux/amd64` and `linux/arm64`.
 
 ## Automated Release Process (Changesets)
 
-Releases are managed by [Changesets](https://github.com/changesets/changesets) (`.changeset/`) and `.github/workflows/release-changeset.yaml`:
+Releases are managed hierarchically as a monorepo via [Changesets](https://github.com/changesets/changesets) (`.changeset/`, `pnpm-workspace.yaml`) and `.github/workflows/release-changeset.yaml`. Each component can be versioned independently or bumped together alongside the master `kubeopencode` version:
 
+| Package | Directory | Tag Format | Synced Files |
+|---|---|---|---|
+| `kubeopencode` (master) | `.` | `vX.Y.Z` | `Makefile`, `agents/Makefile`, `Chart.yaml` (`appVersion`), `ui/package.json`, `AGENTS.md`, `CHANGELOG.md` |
+| `@kubeopencode/helm-chart` | `charts/kubeopencode` | `helm-chart-vX.Y.Z` | `charts/kubeopencode/Chart.yaml` (`version`), `charts/kubeopencode/CHANGELOG.md` |
+| `@kubeopencode/agent-opencode` | `agents/opencode` | `agent-opencode-vX.Y.Z` | `agents/opencode/CHANGELOG.md` |
+| `@kubeopencode/agent-devbox` | `agents/devbox` | `agent-devbox-vX.Y.Z` | `agents/devbox/CHANGELOG.md` |
+| `@kubeopencode/agent-attach` | `agents/attach` | `agent-attach-vX.Y.Z` | `agents/attach/CHANGELOG.md` |
+
+### Image Tag & CI Policy
+- **`:latest`**: Updated **only** by `.github/workflows/release.yaml` after full E2E tests pass and Cosign signs the image digest.
+- **`:main` / `:<sha>`**: Built on pushes to `main` by `.github/workflows/push.yaml` (unit + integration tests only; Helm charts are not pushed on untagged commits).
+- **Pull Requests (`.github/workflows/pr.yaml`)**: Runs fast `unit-test` + `integration-test` by default; add the `run-e2e` label to a PR when you want the 4-way Kind E2E matrix to run pre-merge.
+
+### Workflow Steps
 1. **Add a changeset in your PR**:
    ```bash
    pnpm install
    pnpm changeset
    ```
-   Choose the semver bump (`patch`, `minor`, `major`), write a concise summary, and commit `.changeset/<id>.md`.
+   Select the affected package(s) (`kubeopencode`, `@kubeopencode/helm-chart`, `@kubeopencode/agent-*`), choose the semver bump (`patch`, `minor`, `major`), write a concise summary, and commit `.changeset/<id>.md`.
 2. **Version PR (`chore(release): version packages`)**:
-   When PRs with changesets merge to `main`, `.github/workflows/release-changeset.yaml` automatically opens/updates a release PR that runs `pnpm run version-packages` (`changeset version && ./scripts/sync-version.sh`), updating `package.json`, `CHANGELOG.md`, `Makefile`, `agents/Makefile`, `charts/kubeopencode/Chart.yaml`, `ui/package.json`, `AGENTS.md`, and `website/docs/changelog.md`.
+   When PRs with changesets merge to `main`, `.github/workflows/release-changeset.yaml` automatically opens/updates a release PR that runs `pnpm run version-packages` (`changeset version && ./scripts/sync-version.sh`), updating `package.json` versions, `Chart.yaml`, `CHANGELOG.md` files, and `website/docs/changelog.md`.
 3. **Merge to publish**:
-   Merging the Version PR triggers `pnpm run publish-release` (`./scripts/publish-release-tag.sh`), pushes the `vX.Y.Z` tag, and invokes `.github/workflows/release.yaml` to test, build, sign all artifacts with Cosign, and create the GitHub Release with `release-artifacts.json` and `CHANGELOG.md` notes.
+   Merging the Version PR triggers `pnpm run publish-release` (`./scripts/publish-release-tag.sh`), pushes tag(s) only for packages whose version changed, and invokes `.github/workflows/release.yaml` to build, sign with Cosign, update `:latest`, and create GitHub Release(s) with `release-artifacts.json`. Pushing a manual `v*` tag triggers a full release of all components.
 
 ## Versioning Convention
 

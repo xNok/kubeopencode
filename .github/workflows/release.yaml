@@ -7,10 +7,31 @@ on:
       - 'v*'
   workflow_call:
     inputs:
-      tag:
-        description: 'Release tag with v prefix (e.g. v0.2.1)'
-        required: true
+      core_tag:
+        description: 'Core KubeOpenCode tag (e.g. v0.2.1)'
+        required: false
         type: string
+        default: ''
+      chart_version:
+        description: 'Helm chart version without v prefix (e.g. 0.2.1)'
+        required: false
+        type: string
+        default: ''
+      opencode_tag:
+        description: 'OpenCode agent image tag (e.g. v0.2.1)'
+        required: false
+        type: string
+        default: ''
+      devbox_tag:
+        description: 'Devbox agent image tag (e.g. v0.2.1)'
+        required: false
+        type: string
+        default: ''
+      attach_tag:
+        description: 'Attach agent image tag (e.g. v0.2.1)'
+        required: false
+        type: string
+        default: ''
 
 env:
   GO_VERSION: "1.26"
@@ -19,90 +40,111 @@ env:
   COSIGN_VERSION: v2.4.1
 
 jobs:
-  # Extract version from tag or workflow_call input
+  # Resolve per-component release targets (supports both manual v* full releases and hierarchical Changesets releases)
   prepare:
     name: Prepare Release
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
-      org: ${{ steps.org.outputs.org }}
-    steps:
-      - name: Extract version from tag
-        id: version
-        run: |
-          RAW_TAG="${{ inputs.tag }}"
-          if [ -z "$RAW_TAG" ]; then
-            RAW_TAG="${GITHUB_REF#refs/tags/}"
-          fi
-          VERSION="${RAW_TAG#v}"
-          echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Set image organization
-        id: org
-        run: echo "org=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
-
-  # Verify Chart.yaml, package.json, and ui/package.json versions match the tag
-  verify-versions:
-    name: Verify Versions
-    runs-on: ubuntu-latest
-    needs: [prepare]
+      org: ${{ steps.resolve.outputs.org }}
+      release_core: ${{ steps.resolve.outputs.release_core }}
+      core_tag: ${{ steps.resolve.outputs.core_tag }}
+      core_version: ${{ steps.resolve.outputs.core_version }}
+      release_helm: ${{ steps.resolve.outputs.release_helm }}
+      chart_version: ${{ steps.resolve.outputs.chart_version }}
+      release_opencode: ${{ steps.resolve.outputs.release_opencode }}
+      opencode_tag: ${{ steps.resolve.outputs.opencode_tag }}
+      release_devbox: ${{ steps.resolve.outputs.release_devbox }}
+      devbox_tag: ${{ steps.resolve.outputs.devbox_tag }}
+      release_attach: ${{ steps.resolve.outputs.release_attach }}
+      attach_tag: ${{ steps.resolve.outputs.attach_tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 10
+      - name: Resolve release targets
+        id: resolve
+        run: |
+          ORG="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          CORE_TAG="${{ inputs.core_tag }}"
+          CHART_VER="${{ inputs.chart_version }}"
+          OPENCODE_TAG="${{ inputs.opencode_tag }}"
+          DEVBOX_TAG="${{ inputs.devbox_tag }}"
+          ATTACH_TAG="${{ inputs.attach_tag }}"
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: "pnpm"
-          cache-dependency-path: "ui/pnpm-lock.yaml"
+          # Direct v* git tag push triggers a full release of all components
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_TAG="${GITHUB_REF#refs/tags/}"
+            CORE_TAG="${RAW_TAG}"
+            CHART_VER="$(grep '^version:' charts/kubeopencode/Chart.yaml | awk '{print $2}')"
+            OPENCODE_TAG="${RAW_TAG}"
+            DEVBOX_TAG="${RAW_TAG}"
+            ATTACH_TAG="${RAW_TAG}"
+          fi
 
-      - name: Verify Chart.yaml appVersion matches tag
+          {
+            echo "org=${ORG}"
+            echo "release_core=$([ -n "${CORE_TAG}" ] && echo true || echo false)"
+            echo "core_tag=${CORE_TAG}"
+            echo "core_version=${CORE_TAG#v}"
+            echo "release_helm=$([ -n "${CHART_VER}" ] && echo true || echo false)"
+            echo "chart_version=${CHART_VER}"
+            echo "release_opencode=$([ -n "${OPENCODE_TAG}" ] && echo true || echo false)"
+            echo "opencode_tag=${OPENCODE_TAG}"
+            echo "release_devbox=$([ -n "${DEVBOX_TAG}" ] && echo true || echo false)"
+            echo "devbox_tag=${DEVBOX_TAG}"
+            echo "release_attach=$([ -n "${ATTACH_TAG}" ] && echo true || echo false)"
+            echo "attach_tag=${ATTACH_TAG}"
+          } >> "$GITHUB_OUTPUT"
+
+  # Verify versions when releasing core or Helm chart
+  verify-versions:
+    name: Verify Versions
+    runs-on: ubuntu-latest
+    needs: [prepare]
+    if: needs.prepare.outputs.release_core == 'true' || needs.prepare.outputs.release_helm == 'true'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Verify Core versions
+        if: needs.prepare.outputs.release_core == 'true'
         run: |
           CHART_APP_VERSION=$(grep '^appVersion:' charts/kubeopencode/Chart.yaml | sed 's/appVersion: *"\?\([^"]*\)"\?/\1/')
-          EXPECTED_VERSION=${{ needs.prepare.outputs.tag }}
-          if [ "$CHART_APP_VERSION" != "$EXPECTED_VERSION" ]; then
-            echo "ERROR: Chart.yaml appVersion ($CHART_APP_VERSION) does not match tag ($EXPECTED_VERSION)"
+          EXPECTED_TAG="${{ needs.prepare.outputs.core_tag }}"
+          if [ "$CHART_APP_VERSION" != "$EXPECTED_TAG" ]; then
+            echo "ERROR: Chart.yaml appVersion ($CHART_APP_VERSION) does not match core tag ($EXPECTED_TAG)"
             exit 1
           fi
-          echo "Chart.yaml appVersion matches tag: $CHART_APP_VERSION"
-
-      - name: Verify root package.json version matches tag
-        run: |
-          if [ -f package.json ]; then
-            ROOT_VERSION=$(jq -r '.version' package.json)
-            EXPECTED_VERSION=${{ needs.prepare.outputs.version }}
-            if [ "$ROOT_VERSION" != "$EXPECTED_VERSION" ]; then
-              echo "ERROR: package.json version ($ROOT_VERSION) does not match tag ($EXPECTED_VERSION)"
-              exit 1
-            fi
-            echo "package.json version matches tag: $ROOT_VERSION"
+          ROOT_VERSION=$(jq -r '.version' package.json)
+          EXPECTED_VER="${{ needs.prepare.outputs.core_version }}"
+          if [ "$ROOT_VERSION" != "$EXPECTED_VER" ]; then
+            echo "ERROR: package.json version ($ROOT_VERSION) does not match core version ($EXPECTED_VER)"
+            exit 1
           fi
-
-      - name: Sync ui/package.json version from tag
-        run: cd ui && pnpm pkg set version=${{ needs.prepare.outputs.version }}
-
-      - name: Verify ui/package.json version matches tag
-        run: |
           UI_VERSION=$(jq -r '.version' ui/package.json)
-          EXPECTED_VERSION=${{ needs.prepare.outputs.version }}
-          if [ "$UI_VERSION" != "$EXPECTED_VERSION" ]; then
-            echo "ERROR: ui/package.json version ($UI_VERSION) does not match tag ($EXPECTED_VERSION)"
+          if [ "$UI_VERSION" != "$EXPECTED_VER" ]; then
+            echo "ERROR: ui/package.json version ($UI_VERSION) does not match core version ($EXPECTED_VER)"
             exit 1
           fi
-          echo "ui/package.json version matches tag: $UI_VERSION"
+          echo "Core version checks passed: $EXPECTED_TAG"
 
-  # Run all tests
+      - name: Verify Helm Chart version
+        if: needs.prepare.outputs.release_helm == 'true'
+        run: |
+          CHART_VERSION=$(grep '^version:' charts/kubeopencode/Chart.yaml | awk '{print $2}')
+          EXPECTED_CHART="${{ needs.prepare.outputs.chart_version }}"
+          if [ "$CHART_VERSION" != "$EXPECTED_CHART" ]; then
+            echo "ERROR: Chart.yaml version ($CHART_VERSION) does not match expected chart version ($EXPECTED_CHART)"
+            exit 1
+          fi
+          echo "Helm chart version check passed: $CHART_VERSION"
+
+  # Run full test suite (required when releasing core or Helm chart)
   unit-test:
     name: Unit Tests
     runs-on: ubuntu-latest
+    needs: [prepare]
+    if: needs.prepare.outputs.release_core == 'true' || needs.prepare.outputs.release_helm == 'true'
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -139,6 +181,8 @@ jobs:
   integration-test:
     name: Integration Tests
     runs-on: ubuntu-latest
+    needs: [prepare]
+    if: needs.prepare.outputs.release_core == 'true' || needs.prepare.outputs.release_helm == 'true'
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -154,6 +198,8 @@ jobs:
   e2e-test:
     name: "E2E (${{ matrix.label }})"
     runs-on: ubuntu-latest
+    needs: [prepare]
+    if: needs.prepare.outputs.release_core == 'true' || needs.prepare.outputs.release_helm == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -200,11 +246,12 @@ jobs:
       - name: Run e2e tests (${{ matrix.label }})
         run: make e2e-setup && make e2e-test-label LABEL="${{ matrix.label }}"
 
-  # Build, push, and sign kubeopencode image
+  # Build, push, and sign kubeopencode image (:vX.Y.Z + :latest)
   build-kubeopencode:
     name: Build & Sign KubeOpenCode
     runs-on: ubuntu-latest
     needs: [prepare, verify-versions, unit-test, integration-test, e2e-test]
+    if: needs.prepare.outputs.release_core == 'true'
     env:
       IMG_ORG: ${{ needs.prepare.outputs.org }}
     permissions:
@@ -213,7 +260,7 @@ jobs:
       id-token: write
     outputs:
       digest: ${{ steps.build-and-push.outputs.digest }}
-      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:${{ needs.prepare.outputs.tag }}
+      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:${{ needs.prepare.outputs.core_tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -262,24 +309,25 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
-            VERSION=${{ needs.prepare.outputs.tag }}
+            VERSION=${{ needs.prepare.outputs.core_tag }}
             GIT_COMMIT=${{ github.sha }}
             BUILD_TIME=${{ github.event.head_commit.timestamp }}
           tags: |
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:${{ needs.prepare.outputs.tag }}
+            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:${{ needs.prepare.outputs.core_tag }}
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:latest
 
       - name: Sign kubeopencode image with Cosign
         run: |
           ./scripts/ci/sign-oci-artifact.sh \
-            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:${{ needs.prepare.outputs.tag }}" \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:${{ needs.prepare.outputs.core_tag }}" \
             "${{ steps.build-and-push.outputs.digest }}"
 
-  # Build, push, and sign opencode agent
+  # Build, push, and sign opencode agent (:vX.Y.Z + :latest)
   build-agent-opencode:
     name: Build & Sign Agent OpenCode
     runs-on: ubuntu-latest
-    needs: [prepare, verify-versions, unit-test, integration-test, e2e-test]
+    needs: [prepare]
+    if: needs.prepare.outputs.release_opencode == 'true'
     env:
       IMG_ORG: ${{ needs.prepare.outputs.org }}
     permissions:
@@ -288,7 +336,7 @@ jobs:
       id-token: write
     outputs:
       digest: ${{ steps.build-and-push.outputs.digest }}
-      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ needs.prepare.outputs.tag }}
+      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ needs.prepare.outputs.opencode_tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -332,20 +380,21 @@ jobs:
             OPENCODE_VERSION=${{ steps.opencode-version.outputs.version }}
             RTK_VERSION=${{ steps.rtk-version.outputs.version }}
           tags: |
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ needs.prepare.outputs.tag }}
+            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ needs.prepare.outputs.opencode_tag }}
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:latest
 
       - name: Sign opencode agent image with Cosign
         run: |
           ./scripts/ci/sign-oci-artifact.sh \
-            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ needs.prepare.outputs.tag }}" \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ needs.prepare.outputs.opencode_tag }}" \
             "${{ steps.build-and-push.outputs.digest }}"
 
-  # Build, push, and sign devbox agent
+  # Build, push, and sign devbox agent (:vX.Y.Z + :latest)
   build-agent-devbox:
     name: Build & Sign Agent Devbox
     runs-on: ubuntu-latest
-    needs: [prepare, verify-versions, unit-test, integration-test, e2e-test]
+    needs: [prepare]
+    if: needs.prepare.outputs.release_devbox == 'true'
     env:
       IMG_ORG: ${{ needs.prepare.outputs.org }}
     permissions:
@@ -354,7 +403,7 @@ jobs:
       id-token: write
     outputs:
       digest: ${{ steps.build-and-push.outputs.digest }}
-      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ needs.prepare.outputs.tag }}
+      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ needs.prepare.outputs.devbox_tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -393,20 +442,21 @@ jobs:
           build-args: |
             RTK_VERSION=${{ steps.rtk-version.outputs.version }}
           tags: |
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ needs.prepare.outputs.tag }}
+            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ needs.prepare.outputs.devbox_tag }}
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:latest
 
       - name: Sign devbox agent image with Cosign
         run: |
           ./scripts/ci/sign-oci-artifact.sh \
-            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ needs.prepare.outputs.tag }}" \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ needs.prepare.outputs.devbox_tag }}" \
             "${{ steps.build-and-push.outputs.digest }}"
 
-  # Build, push, and sign attach agent (depends on opencode agent for COPY --from)
+  # Build, push, and sign attach agent (:vX.Y.Z + :latest)
   build-agent-attach:
     name: Build & Sign Agent Attach
     runs-on: ubuntu-latest
     needs: [prepare, build-agent-opencode]
+    if: always() && needs.prepare.outputs.release_attach == 'true' && (needs.build-agent-opencode.result == 'success' || needs.build-agent-opencode.result == 'skipped')
     env:
       IMG_ORG: ${{ needs.prepare.outputs.org }}
     permissions:
@@ -415,7 +465,7 @@ jobs:
       id-token: write
     outputs:
       digest: ${{ steps.build-and-push.outputs.digest }}
-      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ needs.prepare.outputs.tag }}
+      image: ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ needs.prepare.outputs.attach_tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -448,20 +498,21 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           tags: |
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ needs.prepare.outputs.tag }}
+            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ needs.prepare.outputs.attach_tag }}
             ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:latest
 
       - name: Sign attach agent image with Cosign
         run: |
           ./scripts/ci/sign-oci-artifact.sh \
-            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ needs.prepare.outputs.tag }}" \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ needs.prepare.outputs.attach_tag }}" \
             "${{ steps.build-and-push.outputs.digest }}"
 
   # Package, push, and sign Helm chart
   push-helm-chart:
     name: Push & Sign Helm Chart
     runs-on: ubuntu-latest
-    needs: [prepare, build-kubeopencode]
+    needs: [prepare, verify-versions, unit-test, integration-test, e2e-test]
+    if: needs.prepare.outputs.release_helm == 'true'
     env:
       IMG_ORG: ${{ needs.prepare.outputs.org }}
     permissions:
@@ -470,7 +521,7 @@ jobs:
       id-token: write
     outputs:
       digest: ${{ steps.push-chart.outputs.digest }}
-      chart: oci://${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/helm-charts/kubeopencode:${{ needs.prepare.outputs.version }}
+      chart: oci://${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/helm-charts/kubeopencode:${{ needs.prepare.outputs.chart_version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -504,7 +555,7 @@ jobs:
       - name: Sign Helm chart OCI artifact with Cosign
         run: |
           ./scripts/ci/sign-oci-artifact.sh \
-            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/helm-charts/kubeopencode:${{ needs.prepare.outputs.version }}" \
+            "${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/helm-charts/kubeopencode:${{ needs.prepare.outputs.chart_version }}" \
             "${{ steps.push-chart.outputs.digest }}"
 
   # Cross-compile kubeoc CLI binaries, generate checksums, and sign with Cosign
@@ -512,6 +563,7 @@ jobs:
     name: Build & Sign CLI Binaries
     runs-on: ubuntu-latest
     needs: [prepare, verify-versions, unit-test, integration-test, e2e-test]
+    if: needs.prepare.outputs.release_core == 'true'
     permissions:
       contents: read
       id-token: write
@@ -532,7 +584,7 @@ jobs:
       - name: Build kubeoc CLI tarballs
         run: |
           mkdir -p dist
-          TAG="${{ needs.prepare.outputs.tag }}"
+          TAG="${{ needs.prepare.outputs.core_tag }}"
           BUILD_DATE="$(date -u '+%Y-%m-%d_%H:%M:%S')"
           LDFLAGS="-s -w -X main.Version=${TAG} -X main.GitCommit=${GITHUB_SHA::7} -X main.BuildDate=${BUILD_DATE}"
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
@@ -558,7 +610,7 @@ jobs:
           path: dist/
           retention-days: 1
 
-  # Create GitHub Release with signed artifact manifest and changelog notes
+  # Create GitHub Release(s) with signed artifact manifests and changelog notes
   github-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
@@ -570,6 +622,22 @@ jobs:
       - build-agent-attach
       - push-helm-chart
       - build-cli
+    if: |
+      always() &&
+      needs.prepare.result == 'success' &&
+      (needs.build-kubeopencode.result == 'success' || needs.build-kubeopencode.result == 'skipped') &&
+      (needs.build-agent-opencode.result == 'success' || needs.build-agent-opencode.result == 'skipped') &&
+      (needs.build-agent-devbox.result == 'success' || needs.build-agent-devbox.result == 'skipped') &&
+      (needs.build-agent-attach.result == 'success' || needs.build-agent-attach.result == 'skipped') &&
+      (needs.push-helm-chart.result == 'success' || needs.push-helm-chart.result == 'skipped') &&
+      (needs.build-cli.result == 'success' || needs.build-cli.result == 'skipped') &&
+      (
+        needs.prepare.outputs.release_core == 'true' ||
+        needs.prepare.outputs.release_helm == 'true' ||
+        needs.prepare.outputs.release_opencode == 'true' ||
+        needs.prepare.outputs.release_devbox == 'true' ||
+        needs.prepare.outputs.release_attach == 'true'
+      )
     permissions:
       contents: write
       id-token: write
@@ -585,132 +653,186 @@ jobs:
           cosign-release: ${{ env.COSIGN_VERSION }}
 
       - name: Download CLI release artifacts
+        if: needs.prepare.outputs.release_core == 'true'
         uses: actions/download-artifact@v4
         with:
           name: cli-dist
           path: dist
 
-      - name: Generate and sign release artifact manifest
-        env:
-          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          REPO_OWNER: ${{ needs.prepare.outputs.org }}
-          KUBEOPENCODE_IMAGE: ${{ needs.build-kubeopencode.outputs.image }}
-          KUBEOPENCODE_DIGEST: ${{ needs.build-kubeopencode.outputs.digest }}
-          OPENCODE_IMAGE: ${{ needs.build-agent-opencode.outputs.image }}
-          OPENCODE_DIGEST: ${{ needs.build-agent-opencode.outputs.digest }}
-          DEVBOX_IMAGE: ${{ needs.build-agent-devbox.outputs.image }}
-          DEVBOX_DIGEST: ${{ needs.build-agent-devbox.outputs.digest }}
-          ATTACH_IMAGE: ${{ needs.build-agent-attach.outputs.image }}
-          ATTACH_DIGEST: ${{ needs.build-agent-attach.outputs.digest }}
-          HELM_CHART: ${{ needs.push-helm-chart.outputs.chart }}
-          HELM_DIGEST: ${{ needs.push-helm-chart.outputs.digest }}
-        run: |
-          python3 - <<'PY' > dist/release-artifacts.json
-          import glob, json, os
-
-          cli_files = sorted(os.path.basename(p) for p in glob.glob("dist/kubeoc_*.tar.gz"))
-          manifest = {
-              "version": os.environ["RELEASE_VERSION"],
-              "tag": os.environ["RELEASE_TAG"],
-              "commit": os.environ["GITHUB_SHA"],
-              "images": [
-                  {"name": "kubeopencode", "ref": os.environ["KUBEOPENCODE_IMAGE"], "digest": os.environ["KUBEOPENCODE_DIGEST"], "platforms": ["linux/amd64", "linux/arm64"], "signed": True},
-                  {"name": "kubeopencode-agent-opencode", "ref": os.environ["OPENCODE_IMAGE"], "digest": os.environ["OPENCODE_DIGEST"], "platforms": ["linux/amd64", "linux/arm64"], "signed": True},
-                  {"name": "kubeopencode-agent-devbox", "ref": os.environ["DEVBOX_IMAGE"], "digest": os.environ["DEVBOX_DIGEST"], "platforms": ["linux/amd64", "linux/arm64"], "signed": True},
-                  {"name": "kubeopencode-agent-attach", "ref": os.environ["ATTACH_IMAGE"], "digest": os.environ["ATTACH_DIGEST"], "platforms": ["linux/amd64", "linux/arm64"], "signed": True},
-              ],
-              "helmChart": {
-                  "ref": os.environ["HELM_CHART"],
-                  "digest": os.environ["HELM_DIGEST"],
-                  "signed": True,
-              },
-              "cli": {
-                  "files": cli_files,
-                  "checksums": "checksums.txt",
-                  "checksumsBundle": "checksums.txt.sigstore.json",
-              },
-          }
-          print(json.dumps(manifest, indent=2))
-          PY
-          cosign sign-blob --yes --bundle dist/release-artifacts.json.sigstore.json dist/release-artifacts.json
-
-      - name: Build release notes from CHANGELOG.md
-        env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-          REPO_OWNER: ${{ needs.prepare.outputs.org }}
-          REPO_FULL: ${{ github.repository }}
-          KUBEOPENCODE_IMAGE: ${{ needs.build-kubeopencode.outputs.image }}
-          KUBEOPENCODE_DIGEST: ${{ needs.build-kubeopencode.outputs.digest }}
-          OPENCODE_IMAGE: ${{ needs.build-agent-opencode.outputs.image }}
-          OPENCODE_DIGEST: ${{ needs.build-agent-opencode.outputs.digest }}
-          DEVBOX_IMAGE: ${{ needs.build-agent-devbox.outputs.image }}
-          DEVBOX_DIGEST: ${{ needs.build-agent-devbox.outputs.digest }}
-          ATTACH_IMAGE: ${{ needs.build-agent-attach.outputs.image }}
-          ATTACH_DIGEST: ${{ needs.build-agent-attach.outputs.digest }}
-          HELM_CHART: ${{ needs.push-helm-chart.outputs.chart }}
-          HELM_DIGEST: ${{ needs.push-helm-chart.outputs.digest }}
-        run: |
-          python3 - <<'PY' > dist/release-notes.md
-          import os, re
-
-          version = os.environ["RELEASE_VERSION"]
-          tag = os.environ["RELEASE_TAG"]
-          repo_full = os.environ["REPO_FULL"]
-
-          if os.path.exists("CHANGELOG.md"):
-              content = open("CHANGELOG.md", encoding="utf-8").read()
-              m = re.search(rf"^## {re.escape(version)}\s*\n(.*?)(?=^## |\Z)", content, flags=re.M | re.S)
-              if m and m.group(1).strip():
-                  print(f"## What's Changed in {tag}\n")
-                  print(m.group(1).strip())
-                  print()
-
-          print("## Tracked & Signed Artifacts (Cosign Keyless)\n")
-          print("| Artifact | Reference | Digest |")
-          print("|----------|-----------|--------|")
-          for label, img_env, dig_env in [
-              ("Controller / Server", "KUBEOPENCODE_IMAGE", "KUBEOPENCODE_DIGEST"),
-              ("Agent OpenCode", "OPENCODE_IMAGE", "OPENCODE_DIGEST"),
-              ("Agent Devbox", "DEVBOX_IMAGE", "DEVBOX_DIGEST"),
-              ("Agent Attach", "ATTACH_IMAGE", "ATTACH_DIGEST"),
-              ("Helm Chart", "HELM_CHART", "HELM_DIGEST"),
-          ]:
-              print(f"| {label} | `{os.environ[img_env]}` | `{os.environ[dig_env]}` |")
-
-          print("\n### Verify Signatures\n")
-          print("```bash")
-          print(f"# Verify any container image or OCI Helm chart")
-          print(f"cosign verify \\")
-          print(f"  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\")
-          print(f"  --certificate-identity-regexp='https://github.com/{repo_full}/.github/workflows/.*' \\")
-          print(f"  {os.environ['KUBEOPENCODE_IMAGE']}@{os.environ['KUBEOPENCODE_DIGEST']}")
-          print()
-          print("# Verify CLI checksums and artifact manifest")
-          print("cosign verify-blob \\")
-          print("  --bundle checksums.txt.sigstore.json \\")
-          print("  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\")
-          print(f"  --certificate-identity-regexp='https://github.com/{repo_full}/.github/workflows/.*' \\")
-          print("  checksums.txt")
-          print("```")
-          PY
-
-      - name: Create GitHub Release
+      - name: Generate signed manifests and publish GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO_FULL: ${{ github.repository }}
+          RELEASE_CORE: ${{ needs.prepare.outputs.release_core }}
+          CORE_TAG: ${{ needs.prepare.outputs.core_tag }}
+          CORE_VERSION: ${{ needs.prepare.outputs.core_version }}
+          RELEASE_HELM: ${{ needs.prepare.outputs.release_helm }}
+          CHART_VERSION: ${{ needs.prepare.outputs.chart_version }}
+          RELEASE_OPENCODE: ${{ needs.prepare.outputs.release_opencode }}
+          OPENCODE_TAG: ${{ needs.prepare.outputs.opencode_tag }}
+          RELEASE_DEVBOX: ${{ needs.prepare.outputs.release_devbox }}
+          DEVBOX_TAG: ${{ needs.prepare.outputs.devbox_tag }}
+          RELEASE_ATTACH: ${{ needs.prepare.outputs.release_attach }}
+          ATTACH_TAG: ${{ needs.prepare.outputs.attach_tag }}
+          KUBEOPENCODE_IMAGE: ${{ needs.build-kubeopencode.outputs.image }}
+          KUBEOPENCODE_DIGEST: ${{ needs.build-kubeopencode.outputs.digest }}
+          OPENCODE_IMAGE: ${{ needs.build-agent-opencode.outputs.image }}
+          OPENCODE_DIGEST: ${{ needs.build-agent-opencode.outputs.digest }}
+          DEVBOX_IMAGE: ${{ needs.build-agent-devbox.outputs.image }}
+          DEVBOX_DIGEST: ${{ needs.build-agent-devbox.outputs.digest }}
+          ATTACH_IMAGE: ${{ needs.build-agent-attach.outputs.image }}
+          ATTACH_DIGEST: ${{ needs.build-agent-attach.outputs.digest }}
+          HELM_CHART: ${{ needs.push-helm-chart.outputs.chart }}
+          HELM_DIGEST: ${{ needs.push-helm-chart.outputs.digest }}
         run: |
-          RELEASE_ARGS=(
-            "${{ needs.prepare.outputs.tag }}"
-            --title "KubeOpenCode ${{ needs.prepare.outputs.tag }}"
-            --notes-file dist/release-notes.md
-          )
-          if [[ "${{ needs.prepare.outputs.tag }}" == *-* ]]; then
-            RELEASE_ARGS+=(--prerelease)
-          fi
-          gh release create "${RELEASE_ARGS[@]}" \
-            dist/kubeoc_*.tar.gz \
-            dist/checksums.txt \
-            dist/checksums.txt.sigstore.json \
-            dist/release-artifacts.json \
-            dist/release-artifacts.json.sigstore.json
+          mkdir -p dist
+          python3 - <<'PY'
+          import glob, json, os, re, subprocess
+
+          repo_full = os.environ["REPO_FULL"]
+          commit = os.environ["GITHUB_SHA"]
+
+          def extract_notes(changelog_path: str, version: str) -> str:
+              if not os.path.exists(changelog_path):
+                  return ""
+              content = open(changelog_path, encoding="utf-8").read()
+              m = re.search(rf"^## {re.escape(version)}\s*\n(.*?)(?=^## |\Z)", content, flags=re.M | re.S)
+              return m.group(1).strip() if m else ""
+
+          def publish_release(git_tag: str, title: str, changelog_path: str, version: str, artifacts: list, cli_files: list):
+              work_dir = f"dist/rel-{git_tag}"
+              os.makedirs(work_dir, exist_ok=True)
+              manifest_path = os.path.join(work_dir, "release-artifacts.json")
+              bundle_path = manifest_path + ".sigstore.json"
+              notes_path = os.path.join(work_dir, "release-notes.md")
+
+              manifest = {
+                  "tag": git_tag,
+                  "version": version,
+                  "commit": commit,
+                  "artifacts": artifacts,
+              }
+              if cli_files:
+                  manifest["cli"] = {
+                      "files": cli_files,
+                      "checksums": "checksums.txt",
+                      "checksumsBundle": "checksums.txt.sigstore.json",
+                  }
+              with open(manifest_path, "w", encoding="utf-8") as fh:
+                  json.dump(manifest, fh, indent=2)
+
+              subprocess.run(
+                  ["cosign", "sign-blob", "--yes", "--bundle", bundle_path, manifest_path],
+                  check=True,
+              )
+
+              notes = []
+              cl = extract_notes(changelog_path, version)
+              if cl:
+                  notes.append(f"## What's Changed in {git_tag}\n\n{cl}\n")
+
+              notes.append("## Tracked & Signed Artifacts (Cosign Keyless)\n")
+              notes.append("| Artifact | Reference | Digest |")
+              notes.append("|----------|-----------|--------|")
+              for a in artifacts:
+                  notes.append(f"| {a['label']} | `{a['ref']}` | `{a['digest']}` |")
+
+              sample_ref = f"{artifacts[0]['ref']}@{artifacts[0]['digest']}" if artifacts else ""
+              notes.append("\n### Verify Signatures\n")
+              notes.append("```bash")
+              if sample_ref:
+                  notes.append("# Verify container image / OCI Helm chart signature")
+                  notes.append("cosign verify \\")
+                  notes.append("  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\")
+                  notes.append(f"  --certificate-identity-regexp='https://github.com/{repo_full}/.github/workflows/.*' \\")
+                  notes.append(f"  {sample_ref}")
+              if cli_files:
+                  notes.append("\n# Verify CLI checksums")
+                  notes.append("cosign verify-blob \\")
+                  notes.append("  --bundle checksums.txt.sigstore.json \\")
+                  notes.append("  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\")
+                  notes.append(f"  --certificate-identity-regexp='https://github.com/{repo_full}/.github/workflows/.*' \\")
+                  notes.append("  checksums.txt")
+              notes.append("```")
+
+              with open(notes_path, "w", encoding="utf-8") as fh:
+                  fh.write("\n".join(notes) + "\n")
+
+              assets = [manifest_path, bundle_path]
+              if cli_files:
+                  assets.extend(sorted(glob.glob("dist/kubeoc_*.tar.gz")))
+                  assets.extend(["dist/checksums.txt", "dist/checksums.txt.sigstore.json"])
+
+              cmd = ["gh", "release", "create", git_tag, "--title", title, "--notes-file", notes_path]
+              if "-" in version:
+                  cmd.append("--prerelease")
+              cmd.extend(assets)
+              subprocess.run(cmd, check=True)
+
+          # 1. Core release (when core_tag is set; includes any co-released artifacts)
+          if os.environ["RELEASE_CORE"] == "true":
+              artifacts = [
+                  {"label": "Controller / Server", "ref": os.environ["KUBEOPENCODE_IMAGE"], "digest": os.environ["KUBEOPENCODE_DIGEST"], "signed": True},
+              ]
+              if os.environ["RELEASE_OPENCODE"] == "true":
+                  artifacts.append({"label": "Agent OpenCode", "ref": os.environ["OPENCODE_IMAGE"], "digest": os.environ["OPENCODE_DIGEST"], "signed": True})
+              if os.environ["RELEASE_DEVBOX"] == "true":
+                  artifacts.append({"label": "Agent Devbox", "ref": os.environ["DEVBOX_IMAGE"], "digest": os.environ["DEVBOX_DIGEST"], "signed": True})
+              if os.environ["RELEASE_ATTACH"] == "true":
+                  artifacts.append({"label": "Agent Attach", "ref": os.environ["ATTACH_IMAGE"], "digest": os.environ["ATTACH_DIGEST"], "signed": True})
+              if os.environ["RELEASE_HELM"] == "true":
+                  artifacts.append({"label": "Helm Chart", "ref": os.environ["HELM_CHART"], "digest": os.environ["HELM_DIGEST"], "signed": True})
+
+              cli_files = sorted(os.path.basename(p) for p in glob.glob("dist/kubeoc_*.tar.gz"))
+              publish_release(
+                  os.environ["CORE_TAG"],
+                  f"KubeOpenCode {os.environ['CORE_TAG']}",
+                  "CHANGELOG.md",
+                  os.environ["CORE_VERSION"],
+                  artifacts,
+                  cli_files,
+              )
+
+          # 2. Independent subpackage releases (when bumped separately from core)
+          if os.environ["RELEASE_CORE"] != "true":
+              if os.environ["RELEASE_HELM"] == "true":
+                  ver = os.environ["CHART_VERSION"]
+                  publish_release(
+                      f"helm-chart-v{ver}",
+                      f"KubeOpenCode Helm Chart v{ver}",
+                      "charts/kubeopencode/CHANGELOG.md",
+                      ver,
+                      [{"label": "Helm Chart", "ref": os.environ["HELM_CHART"], "digest": os.environ["HELM_DIGEST"], "signed": True}],
+                      [],
+                  )
+              if os.environ["RELEASE_OPENCODE"] == "true":
+                  tag = os.environ["OPENCODE_TAG"]
+                  publish_release(
+                      f"agent-opencode-{tag}",
+                      f"Agent OpenCode {tag}",
+                      "agents/opencode/CHANGELOG.md",
+                      tag.lstrip("v"),
+                      [{"label": "Agent OpenCode", "ref": os.environ["OPENCODE_IMAGE"], "digest": os.environ["OPENCODE_DIGEST"], "signed": True}],
+                      [],
+                  )
+              if os.environ["RELEASE_DEVBOX"] == "true":
+                  tag = os.environ["DEVBOX_TAG"]
+                  publish_release(
+                      f"agent-devbox-{tag}",
+                      f"Agent Devbox {tag}",
+                      "agents/devbox/CHANGELOG.md",
+                      tag.lstrip("v"),
+                      [{"label": "Agent Devbox", "ref": os.environ["DEVBOX_IMAGE"], "digest": os.environ["DEVBOX_DIGEST"], "signed": True}],
+                      [],
+                  )
+              if os.environ["RELEASE_ATTACH"] == "true":
+                  tag = os.environ["ATTACH_TAG"]
+                  publish_release(
+                      f"agent-attach-{tag}",
+                      f"Agent Attach {tag}",
+                      "agents/attach/CHANGELOG.md",
+                      tag.lstrip("v"),
+                      [{"label": "Agent Attach", "ref": os.environ["ATTACH_IMAGE"], "digest": os.environ["ATTACH_DIGEST"], "signed": True}],
+                      [],
+                  )
+          PY

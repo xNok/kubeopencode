@@ -4,28 +4,70 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC="${ROOT_DIR}/CHANGELOG.md"
 DEST="${ROOT_DIR}/website/docs/changelog.md"
 
-if [[ ! -f "${SRC}" ]]; then
-  echo "ERROR: ${SRC} not found" >&2
-  exit 1
-fi
+python3 - "${ROOT_DIR}" "${DEST}" <<'PY'
+import os
+import re
+import sys
 
-{
-  cat <<'EOF'
----
-id: changelog
-title: Changelog
-sidebar_label: Changelog
-description: Release history and changelog for KubeOpenCode
----
+root_dir, dest = sys.argv[1], sys.argv[2]
 
-{/* Auto-generated from CHANGELOG.md by scripts/sync-changelog.sh. Do not edit directly. */}
+sources = [
+    ("KubeOpenCode (Core)", os.path.join(root_dir, "CHANGELOG.md")),
+    ("Helm Chart (`@kubeopencode/helm-chart`)", os.path.join(root_dir, "charts/kubeopencode/CHANGELOG.md")),
+    ("Agent: OpenCode (`@kubeopencode/agent-opencode`)", os.path.join(root_dir, "agents/opencode/CHANGELOG.md")),
+    ("Agent: Devbox (`@kubeopencode/agent-devbox`)", os.path.join(root_dir, "agents/devbox/CHANGELOG.md")),
+    ("Agent: Attach (`@kubeopencode/agent-attach`)", os.path.join(root_dir, "agents/attach/CHANGELOG.md")),
+]
 
-EOF
-  # Strip leading package/changelog H1 heading so Docusaurus uses the frontmatter title cleanly.
-  awk 'NR == 1 && /^# / { next } NR == 2 && /^$/ { next } { print }' "${SRC}"
-} > "${DEST}"
+def normalize_body(path: str) -> str:
+    if not os.path.exists(path):
+        return ""
+    lines = open(path, encoding="utf-8").read().splitlines()
+    # Strip leading package H1 title
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    while lines and not lines[0].strip():
+        lines = lines[1:]
+    if not lines:
+        return ""
+    # Shift markdown headings down by 1 level so sections nest cleanly under ## <Component>
+    shifted = []
+    in_fence = False
+    for line in lines:
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            shifted.append(line)
+            continue
+        if not in_fence and re.match(r"^#{1,5}\s", line):
+            shifted.append("#" + line)
+        else:
+            shifted.append(line)
+    return "\n".join(shifted).strip()
 
-echo "Synced ${SRC} -> ${DEST}"
+out = [
+    "---",
+    "id: changelog",
+    "title: Changelog",
+    "sidebar_label: Changelog",
+    "description: Release history and changelog for KubeOpenCode components",
+    "---",
+    "",
+    "{/* Auto-generated from CHANGELOG.md files by scripts/sync-changelog.sh. Do not edit directly. */}",
+    "",
+]
+
+for title, path in sources:
+    body = normalize_body(path)
+    if body:
+        out.append(f"## {title}")
+        out.append("")
+        out.append(body)
+        out.append("")
+
+with open(dest, "w", encoding="utf-8") as fh:
+    fh.write("\n".join(out).rstrip() + "\n")
+
+print(f"Synced changelogs -> {dest}")
+PY
