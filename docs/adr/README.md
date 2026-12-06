@@ -43,6 +43,7 @@ ADRs document significant architectural and design decisions along with their co
 | 0030 | [Graceful Task Termination on Deletion](0030-task-deletion-graceful-stop.md) | |
 | 0031 | [OpenTelemetry Observability for Tasks and Agents](0031-opentelemetry-observability.md) | |
 | 0036 | [Agent Registry — Enterprise Agent Asset Management and Visual Agent Assembly](0036-agent-registry.md) | |
+| 0044 | [Zero-Scan Task Telemetry (Cost, Tokens, Diffs, and Memory)](0044-opencode2-zero-scan-telemetry.md) | 2026-12-06 |
 
 ## Archived ADRs
 
