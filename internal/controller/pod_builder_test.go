@@ -4856,3 +4856,110 @@ func TestBuildOTelEnvVars_DeterministicOutput(t *testing.T) {
 		t.Errorf("headers should be sorted, expected a-header first, got: %s", headersValue)
 	}
 }
+
+func TestBuildPod_ServerAuthPassword(t *testing.T) {
+	cfg := agentConfig{
+		agentImage:    "test-opencode:v2.0.0",
+		executorImage: "test-executor:v2.0.0",
+		workspaceDir:  "/workspace",
+	}
+
+	t.Run("agentRef task injects OPENCODE_PASSWORD from server-auth Secret", func(t *testing.T) {
+		task := &kubeopenv1alpha1.Task{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-task", Namespace: "default"},
+			Spec: kubeopenv1alpha1.TaskSpec{
+				AgentRef: &kubeopenv1alpha1.AgentReference{Name: "my-agent"},
+			},
+		}
+		pod := buildPod(task, "my-pod", cfg, nil, nil, nil, nil, defaultSystemConfig(), "http://my-agent.default.svc.cluster.local:4096")
+		var found *corev1.EnvVar
+		for i := range pod.Spec.Containers[0].Env {
+			if pod.Spec.Containers[0].Env[i].Name == OpenCodePasswordEnvVar {
+				found = &pod.Spec.Containers[0].Env[i]
+				break
+			}
+		}
+		if found == nil || found.ValueFrom == nil || found.ValueFrom.SecretKeyRef == nil {
+			t.Fatalf("expected OPENCODE_PASSWORD SecretKeyRef env var, got %+v", found)
+		}
+		if found.ValueFrom.SecretKeyRef.Name != "my-agent-server-auth" {
+			t.Errorf("SecretKeyRef.Name = %q, want %q", found.ValueFrom.SecretKeyRef.Name, "my-agent-server-auth")
+		}
+		if found.ValueFrom.SecretKeyRef.Key != ServerAuthPasswordKey {
+			t.Errorf("SecretKeyRef.Key = %q, want %q", found.ValueFrom.SecretKeyRef.Key, ServerAuthPasswordKey)
+		}
+	})
+
+	t.Run("templateRef standalone task does not inject OPENCODE_PASSWORD", func(t *testing.T) {
+		task := &kubeopenv1alpha1.Task{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-task", Namespace: "default"},
+			Spec: kubeopenv1alpha1.TaskSpec{
+				TemplateRef: &kubeopenv1alpha1.AgentTemplateReference{Name: "my-tmpl"},
+			},
+		}
+		pod := buildPod(task, "my-pod", cfg, nil, nil, nil, nil, defaultSystemConfig(), "")
+		for _, env := range pod.Spec.Containers[0].Env {
+			if env.Name == OpenCodePasswordEnvVar {
+				t.Errorf("unexpected OPENCODE_PASSWORD env var on standalone templateRef pod")
+			}
+		}
+	})
+}
+
+func TestBuildPod_AutoFlag(t *testing.T) {
+	baseCfg := agentConfig{
+		agentImage:    "test-opencode:v2.0.0",
+		executorImage: "test-executor:v2.0.0",
+		workspaceDir:  "/workspace",
+	}
+	customPermCfg := baseCfg
+	customPermCfg.config = &runtime.RawExtension{Raw: []byte(`{"permission":{"bash":"ask"}}`)}
+
+	t.Run("agentRef without custom permission includes --auto on 2.x branch", func(t *testing.T) {
+		task := &kubeopenv1alpha1.Task{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-task", Namespace: "default"},
+			Spec:       kubeopenv1alpha1.TaskSpec{AgentRef: &kubeopenv1alpha1.AgentReference{Name: "my-agent"}},
+		}
+		pod := buildPod(task, "my-pod", baseCfg, nil, nil, nil, nil, defaultSystemConfig(), "http://my-agent.default.svc.cluster.local:4096")
+		cmd := pod.Spec.Containers[0].Command[2]
+		if !strings.Contains(cmd, "/tools/opencode run --auto --server ") {
+			t.Errorf("expected --auto --server in command, got: %s", cmd)
+		}
+	})
+
+	t.Run("agentRef with custom permission omits --auto", func(t *testing.T) {
+		task := &kubeopenv1alpha1.Task{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-task", Namespace: "default"},
+			Spec:       kubeopenv1alpha1.TaskSpec{AgentRef: &kubeopenv1alpha1.AgentReference{Name: "my-agent"}},
+		}
+		pod := buildPod(task, "my-pod", customPermCfg, nil, nil, nil, nil, defaultSystemConfig(), "http://my-agent.default.svc.cluster.local:4096")
+		cmd := pod.Spec.Containers[0].Command[2]
+		if strings.Contains(cmd, "--auto") {
+			t.Errorf("did not expect --auto when custom permission is configured, got: %s", cmd)
+		}
+	})
+
+	t.Run("templateRef without custom permission checks --auto", func(t *testing.T) {
+		task := &kubeopenv1alpha1.Task{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-task", Namespace: "default"},
+			Spec:       kubeopenv1alpha1.TaskSpec{TemplateRef: &kubeopenv1alpha1.AgentTemplateReference{Name: "my-tmpl"}},
+		}
+		pod := buildPod(task, "my-pod", baseCfg, nil, nil, nil, nil, defaultSystemConfig(), "")
+		cmd := pod.Spec.Containers[0].Command[2]
+		if !strings.Contains(cmd, "/tools/opencode run --auto --title ") {
+			t.Errorf("expected --auto in templateRef command, got: %s", cmd)
+		}
+	})
+
+	t.Run("templateRef with custom permission omits --auto", func(t *testing.T) {
+		task := &kubeopenv1alpha1.Task{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-task", Namespace: "default"},
+			Spec:       kubeopenv1alpha1.TaskSpec{TemplateRef: &kubeopenv1alpha1.AgentTemplateReference{Name: "my-tmpl"}},
+		}
+		pod := buildPod(task, "my-pod", customPermCfg, nil, nil, nil, nil, defaultSystemConfig(), "")
+		cmd := pod.Spec.Containers[0].Command[2]
+		if strings.Contains(cmd, "--auto") {
+			t.Errorf("did not expect --auto when custom permission is configured, got: %s", cmd)
+		}
+	})
+}

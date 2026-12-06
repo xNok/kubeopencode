@@ -552,6 +552,9 @@ func BuildServerDeployment(agent *kubeopenv1alpha1.Agent, agentCfg agentConfig, 
 		}, initContainers, &envVars)
 	}
 
+	// Inject OPENCODE_PASSWORD from the per-Agent server-auth Secret for OpenCode 2.x auth.
+	envVars = append(envVars, buildServerAuthPasswordEnvVar(agent.Name))
+
 	// Apply user-defined extraEnv and per-container-type systemContainers overrides.
 	// Note: git-sync sidecar overrides are applied separately below (after sidecar construction)
 	// because sidecars are not init containers and are only present in Agent Deployments.

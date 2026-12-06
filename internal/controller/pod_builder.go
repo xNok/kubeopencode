@@ -1631,6 +1631,14 @@ func buildPod(task *kubeopenv1alpha1.Task, podName string, cfg agentConfig, cont
 		PodName:       podName,
 	}, initContainers, &envVars)
 
+	// Inject OPENCODE_PASSWORD when attaching to a persistent Agent server so
+	// OpenCode 2.x client requests authenticate against the server.
+	if serverURL != "" {
+		if agentName := agentNameFromTask(task); agentName != "" {
+			envVars = append(envVars, buildServerAuthPasswordEnvVar(agentName))
+		}
+	}
+
 	// Apply user-defined extraEnv and per-container-type systemContainers overrides.
 	applyExtraEnvAndSystemOverrides(initContainers, &envVars, cfg)
 
@@ -1668,28 +1676,37 @@ func buildPod(task *kubeopenv1alpha1.Task, podName string, cfg agentConfig, cont
 		// This makes sessions identifiable in the OpenCode Web UI and enables
 		// future human-in-the-loop workflows (resuming sessions by title).
 		sessionTitle := sessionTitle(task)
-		if serverURL != "" {
+		escapedTitle := shellEscape(sessionTitle)
+		autoFlag := ""
+		if !configHasPermission(cfg.config) {
+			autoFlag = " --auto"
+		}
+		switch {
+		case serverURL != "":
 			// agentRef path: connect to the Agent's OpenCode server.
-			// OpenCode 2.x uses --server flag, while OpenCode 1.x uses --attach.
+			// OpenCode 2.x uses --server (and --auto for non-interactive permission auto-approval),
+			// while OpenCode 1.x uses --attach (and OPENCODE_PERMISSION on the server).
 			// We check --server support at runtime to ensure dual compatibility.
-			// Tasks are non-interactive — all permissions are auto-allowed via
-			// OPENCODE_PERMISSION env var on the server, so no permission.asked
-			// events are generated. This gives natural OpenCode TUI-style output
-			// in pod logs.
-			// For interactive sessions, users use `opencode attach` directly.
-			escapedTitle := shellEscape(sessionTitle)
+			// For interactive sessions, users use `opencode --server` / `opencode attach` directly.
 			agentCommand = []string{
 				"sh", "-c",
-				fmt.Sprintf(`%s; if /tools/opencode run --help 2>&1 | grep -q -- '--server'; then /tools/opencode run --server %s --title %s "$(cat %s/task.md)"; else /tools/opencode run --attach %s --title %s "$(cat %s/task.md)"; fi`,
-					OpenCodeSymlinkCmd, serverURL, escapedTitle, cfg.workspaceDir, serverURL, escapedTitle, cfg.workspaceDir),
+				fmt.Sprintf(`%s; if /tools/opencode run --help 2>&1 | grep -q -- '--server'; then /tools/opencode run%s --server %s --title %s "$(cat %s/task.md)"; else /tools/opencode run --attach %s --title %s "$(cat %s/task.md)"; fi`,
+					OpenCodeSymlinkCmd, autoFlag, serverURL, escapedTitle, cfg.workspaceDir, serverURL, escapedTitle, cfg.workspaceDir),
 			}
-		} else {
-			// templateRef path: run standalone OpenCode instance.
+		case !configHasPermission(cfg.config):
+			// templateRef path: run standalone OpenCode instance with --auto on OpenCode 2.x.
 			// Pre-warm the models cache to avoid ProviderModelNotFoundError on cold starts
 			// where no persistent disk cache exists (each Task Pod starts fresh).
 			agentCommand = []string{
 				"sh", "-c",
-				fmt.Sprintf(`%s; %s; /tools/opencode run --title %s "$(cat %s/task.md)"`, OpenCodeSymlinkCmd, OpenCodeModelsWarmupCmd, shellEscape(sessionTitle), cfg.workspaceDir),
+				fmt.Sprintf(`%s; %s; if /tools/opencode run --help 2>&1 | grep -q -- '--auto'; then /tools/opencode run --auto --title %s "$(cat %s/task.md)"; else /tools/opencode run --title %s "$(cat %s/task.md)"; fi`,
+					OpenCodeSymlinkCmd, OpenCodeModelsWarmupCmd, escapedTitle, cfg.workspaceDir, escapedTitle, cfg.workspaceDir),
+			}
+		default:
+			// templateRef path with explicit user permission config: omit --auto.
+			agentCommand = []string{
+				"sh", "-c",
+				fmt.Sprintf(`%s; %s; /tools/opencode run --title %s "$(cat %s/task.md)"`, OpenCodeSymlinkCmd, OpenCodeModelsWarmupCmd, escapedTitle, cfg.workspaceDir),
 			}
 		}
 	}

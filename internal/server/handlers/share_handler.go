@@ -336,7 +336,7 @@ func (h *ShareHandler) ServeShareTerminal(w http.ResponseWriter, r *http.Request
 			SubResource("exec").
 			VersionedParams(&corev1.PodExecOptions{
 				Container: containerName,
-				Command:   []string{"/tools/opencode", "attach", attachURL},
+				Command:   buildTerminalAttachCommand(attachURL),
 				Stdin:     true,
 				Stdout:    true,
 				TTY:       true,

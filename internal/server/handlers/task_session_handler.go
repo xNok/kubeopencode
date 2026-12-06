@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kubeopenv1alpha1 "github.com/kubeopencode/kubeopencode/api/v1alpha1"
+	"github.com/kubeopencode/kubeopencode/internal/controller"
 )
 
 var sessionLog = ctrl.Log.WithName("task-session")
@@ -37,22 +38,22 @@ func NewTaskSessionHandler(c client.Client, clusterDomain string) *TaskSessionHa
 	return &TaskSessionHandler{defaultClient: c, clusterDomain: clusterDomain}
 }
 
-// resolveTaskSessionURL looks up a Task, finds its session info and Agent server URL,
-// and returns the base session URL on the Agent's OpenCode server.
+// resolveTaskSessionURL looks up a Task, finds its session info, Agent server URL, and Agent name,
+// returning (serverURL, sessionID, agentName, err).
 // Unlike resolveAgentServerURL, this skips the suspended check because session data
 // is read-only and should be accessible even when the Agent is in standby.
-func (h *TaskSessionHandler) resolveTaskSessionURL(ctx context.Context, namespace, taskName string) (string, string, error) {
+func (h *TaskSessionHandler) resolveTaskSessionURL(ctx context.Context, namespace, taskName string) (string, string, string, error) {
 	k8sClient := clientFromContext(ctx, h.defaultClient)
 
 	// Get the Task
 	var task kubeopenv1alpha1.Task
 	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: taskName}, &task); err != nil {
-		return "", "", fmt.Errorf("task not found: %w", err)
+		return "", "", "", fmt.Errorf("task not found: %w", err)
 	}
 
 	// Check that task has session info
 	if task.Status.Session == nil || task.Status.Session.ID == "" {
-		return "", "", fmt.Errorf("task %q has no session information", taskName)
+		return "", "", "", fmt.Errorf("task %q has no session information", taskName)
 	}
 
 	// Get the Agent's server URL directly from Agent status.
@@ -60,24 +61,24 @@ func (h *TaskSessionHandler) resolveTaskSessionURL(ctx context.Context, namespac
 	// because session data is immutable/read-only — users should be able to
 	// view conversation history even when the Agent is suspended or in standby.
 	if task.Status.AgentRef == nil {
-		return "", "", fmt.Errorf("task %q has no agent reference", taskName)
+		return "", "", "", fmt.Errorf("task %q has no agent reference", taskName)
 	}
 
 	agentName := task.Status.AgentRef.Name
 	var agent kubeopenv1alpha1.Agent
 	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: agentName}, &agent); err != nil {
-		return "", "", fmt.Errorf("agent not found: %w", err)
+		return "", "", "", fmt.Errorf("agent not found: %w", err)
 	}
 
 	if agent.Status.URL == "" {
-		return "", "", fmt.Errorf("agent %q has no server URL in status", agentName)
+		return "", "", "", fmt.Errorf("agent %q has no server URL in status", agentName)
 	}
 
 	if err := validateServerURL(agent.Status.URL, h.clusterDomain); err != nil {
-		return "", "", fmt.Errorf("agent %q has invalid server URL: %w", agentName, err)
+		return "", "", "", fmt.Errorf("agent %q has invalid server URL: %w", agentName, err)
 	}
 
-	return agent.Status.URL, task.Status.Session.ID, nil
+	return agent.Status.URL, task.Status.Session.ID, agentName, nil
 }
 
 // GetSession proxies GET /api/session/:id (with fallback to /session/:id) to the Agent's OpenCode server.
@@ -87,14 +88,14 @@ func (h *TaskSessionHandler) GetSession(w http.ResponseWriter, r *http.Request) 
 	taskName := chi.URLParam(r, "name")
 
 	ctx := r.Context()
-	serverURL, sessionID, err := h.resolveTaskSessionURL(ctx, namespace, taskName)
+	serverURL, sessionID, agentName, err := h.resolveTaskSessionURL(ctx, namespace, taskName)
 	if err != nil {
 		sessionLog.Error(err, "Failed to resolve session", "namespace", namespace, "task", taskName)
 		writeError(w, http.StatusBadGateway, "Cannot resolve task session", err.Error())
 		return
 	}
 
-	h.proxyToSession(w, r, serverURL, fmt.Sprintf("/api/session/%s", sessionID), "")
+	h.proxyToSession(w, r, serverURL, namespace, agentName, fmt.Sprintf("/api/session/%s", sessionID), "")
 }
 
 // GetSessionMessages proxies GET /api/session/:id/message (with fallback to /session/:id/message) to the Agent's OpenCode server.
@@ -104,7 +105,7 @@ func (h *TaskSessionHandler) GetSessionMessages(w http.ResponseWriter, r *http.R
 	taskName := chi.URLParam(r, "name")
 
 	ctx := r.Context()
-	serverURL, sessionID, err := h.resolveTaskSessionURL(ctx, namespace, taskName)
+	serverURL, sessionID, agentName, err := h.resolveTaskSessionURL(ctx, namespace, taskName)
 	if err != nil {
 		sessionLog.Error(err, "Failed to resolve session", "namespace", namespace, "task", taskName)
 		writeError(w, http.StatusBadGateway, "Cannot resolve task session", err.Error())
@@ -113,12 +114,12 @@ func (h *TaskSessionHandler) GetSessionMessages(w http.ResponseWriter, r *http.R
 
 	// Forward query parameters (e.g., before, limit for pagination) separately
 	// to avoid embedding them in the path string.
-	h.proxyToSession(w, r, serverURL, fmt.Sprintf("/api/session/%s/message", sessionID), r.URL.RawQuery)
+	h.proxyToSession(w, r, serverURL, namespace, agentName, fmt.Sprintf("/api/session/%s/message", sessionID), r.URL.RawQuery)
 }
 
 // proxyToSession creates a reverse proxy to the Agent's OpenCode server
 // targeting the given path and query string.
-func (h *TaskSessionHandler) proxyToSession(w http.ResponseWriter, r *http.Request, serverURL, targetPath, queryString string) {
+func (h *TaskSessionHandler) proxyToSession(w http.ResponseWriter, r *http.Request, serverURL, namespace, agentName, targetPath, queryString string) {
 	target, err := url.Parse(serverURL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Invalid server URL", err.Error())
@@ -129,6 +130,11 @@ func (h *TaskSessionHandler) proxyToSession(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), sessionProxyTimeout)
 	defer cancel()
 
+	// Read server-auth Secret using defaultClient (server's ServiceAccount),
+	// since UI users do not have Secret read RBAC.
+	password := controller.GetAgentServerPassword(ctx, h.defaultClient, namespace, agentName)
+	authHeader := controller.OpenCodeBasicAuthHeader(password)
+
 	proxy := &httputil.ReverseProxy{
 		Director: func(req *http.Request) {
 			req.URL.Scheme = target.Scheme
@@ -136,8 +142,11 @@ func (h *TaskSessionHandler) proxyToSession(w http.ResponseWriter, r *http.Reque
 			req.URL.Path = targetPath
 			req.URL.RawQuery = queryString
 			req.Host = target.Host
-			// Remove Authorization header — internal traffic
+			// Remove external Authorization header and inject OpenCode Basic Auth if configured
 			req.Header.Del("Authorization")
+			if authHeader != "" {
+				req.Header.Set("Authorization", authHeader)
+			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			// If 404 is returned on /api/session endpoint, fallback to legacy OpenCode 1.x /session endpoint
@@ -149,6 +158,9 @@ func (h *TaskSessionHandler) proxyToSession(w http.ResponseWriter, r *http.Reque
 				}
 				legacyReq, err := http.NewRequestWithContext(resp.Request.Context(), resp.Request.Method, legacyURL, nil) //nolint:gosec // Internal proxy to validated agent URL
 				if err == nil {
+					if authHeader != "" {
+						legacyReq.Header.Set("Authorization", authHeader)
+					}
 					client := &http.Client{Timeout: sessionProxyTimeout}
 					legacyResp, err := client.Do(legacyReq) //nolint:gosec // Internal proxy to validated agent URL
 					if err == nil && legacyResp.StatusCode == http.StatusOK {
