@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -502,7 +503,8 @@ func runAgentAttachServiceProxy(ctx context.Context, namespace, agentName string
 	defer heartbeatCancel()
 
 	// Launch opencode attach
-	attachCmd := exec.CommandContext(ctx, "opencode", "attach", localURL) //nolint:gosec // args are not user-controlled
+	attachArgs := resolveLocalAttachArgs(ctx, localURL)
+	attachCmd := exec.CommandContext(ctx, "opencode", attachArgs...) //nolint:gosec // args are not user-controlled
 	attachCmd.Stdin = os.Stdin
 	attachCmd.Stdout = os.Stdout
 	attachCmd.Stderr = os.Stderr
@@ -607,7 +609,13 @@ func runAgentAttachPortForward(ctx context.Context, namespace, agentName string,
 	heartbeatCancel := startConnectionHeartbeat(ctx, k8sClient, namespace, agentName)
 	defer heartbeatCancel()
 
-	attachCmd := exec.CommandContext(ctx, "opencode", "attach", localURL) //nolint:gosec // args are not user-controlled
+	attachArgs := resolveLocalAttachArgs(ctx, localURL)
+	attachCmd := exec.CommandContext(ctx, "opencode", attachArgs...) //nolint:gosec // args are not user-controlled
+	if os.Getenv(controller.OpenCodePasswordEnvVar) == "" {
+		if password := controller.GetAgentServerPassword(ctx, k8sClient, namespace, agentName); password != "" {
+			attachCmd.Env = append(os.Environ(), controller.OpenCodePasswordEnvVar+"="+password)
+		}
+	}
 	attachCmd.Stdin = os.Stdin
 	attachCmd.Stdout = os.Stdout
 	attachCmd.Stderr = os.Stderr
@@ -640,6 +648,26 @@ func runAgentAttachPortForward(ctx context.Context, namespace, agentName string,
 func checkBinary(name string) error {
 	_, err := exec.LookPath(name)
 	return err
+}
+
+// buildAttachArgsFromHelp selects the OpenCode CLI attach arguments based on
+// `opencode --help` output. OpenCode 2.x uses `--server <url>`, while
+// OpenCode 1.x uses `attach <url>`.
+func buildAttachArgsFromHelp(helpOutput, localURL string) []string {
+	if strings.Contains(helpOutput, "--server") {
+		return []string{"--server", localURL}
+	}
+	return []string{"attach", localURL}
+}
+
+// resolveLocalAttachArgs inspects the local `opencode` binary to determine
+// whether to pass `--server <url>` (OpenCode 2.x) or `attach <url>` (1.x).
+func resolveLocalAttachArgs(ctx context.Context, localURL string) []string {
+	out, err := exec.CommandContext(ctx, "opencode", "--help").CombinedOutput()
+	if err != nil && len(out) == 0 {
+		return []string{"attach", localURL}
+	}
+	return buildAttachArgsFromHelp(string(out), localURL)
 }
 
 // isPortAvailable checks if a TCP port is available locally.

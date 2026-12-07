@@ -732,9 +732,11 @@ func (r *TaskReconciler) resolveSessionInfo(ctx context.Context, task *kubeopenv
 
 	serverURL := agent.Status.URL
 	sessionTitle := task.Status.Session.Title
+	password := GetAgentServerPassword(ctx, r.Client, task.Namespace, agentName)
+	ocClient := r.ocClient.WithPassword(password)
 
 	// Find session by title
-	session, err := r.ocClient.FindSessionByTitle(ctx, serverURL, sessionTitle)
+	session, err := ocClient.FindSessionByTitle(ctx, serverURL, sessionTitle)
 	if err != nil {
 		log.V(1).Info("cannot resolve session: search failed", "agent", agentName, "title", sessionTitle, "error", err)
 		return
@@ -750,7 +752,7 @@ func (r *TaskReconciler) resolveSessionInfo(ctx context.Context, task *kubeopenv
 
 	// Aggregate message stats (best-effort). Uses the already-fetched session
 	// for file change summary, only fetches messages for token/cost aggregation.
-	aggregated, messageCount, err := r.ocClient.AggregateMessageStats(ctx, serverURL, session.ID)
+	aggregated, messageCount, err := ocClient.AggregateMessageStats(ctx, serverURL, session.ID)
 	if err != nil {
 		log.V(1).Info("cannot aggregate session summary", "sessionID", session.ID, "error", err)
 		// Still keep session ID and URL even if summary fails

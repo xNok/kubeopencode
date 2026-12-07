@@ -175,6 +175,12 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		gitHashAnnotations[ContextHashAnnotationKey] = hashConfigMapData(contextConfigMap.Data)
 	}
 
+	// Reconcile per-Agent server auth Secret before Deployment so OPENCODE_PASSWORD is ready
+	if err := r.reconcileServerAuthSecret(ctx, &agent); err != nil {
+		logger.Error(err, "Failed to reconcile server auth Secret")
+		return ctrl.Result{}, err
+	}
+
 	// Reconcile the Deployment (with context support)
 	if err := r.reconcileDeployment(ctx, &agent, agentCfg, sysCfg, contextConfigMap, fileMounts, dirMounts, gitMounts, gitHashAnnotations); err != nil {
 		logger.Error(err, "Failed to reconcile Deployment")

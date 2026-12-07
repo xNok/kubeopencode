@@ -11,6 +11,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/kubeopencode/kubeopencode/internal/controller"
 )
 
 var proxyLog = ctrl.Log.WithName("agent-proxy")
@@ -55,16 +57,13 @@ func (h *AgentProxyHandler) ServeProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	proxyPath := normalizeProxyPath(r)
+	// Read server-auth Secret using defaultClient (server's ServiceAccount),
+	// since UI users do not have Secret read RBAC.
+	password := controller.GetAgentServerPassword(ctx, h.defaultClient, namespace, agentName)
+	authHeader := controller.OpenCodeBasicAuthHeader(password)
 
 	proxy := &httputil.ReverseProxy{
-		Director: func(req *http.Request) {
-			req.URL.Scheme = target.Scheme
-			req.URL.Host = target.Host
-			req.URL.Path = proxyPath
-			req.Host = target.Host
-			// Remove Authorization header — internal traffic does not need external auth
-			req.Header.Del("Authorization")
-		},
+		Director: newAgentProxyDirector(target, proxyPath, authHeader),
 		// FlushInterval -1 means flush immediately after each write,
 		// which is critical for SSE streaming.
 		FlushInterval: -1,
@@ -76,4 +75,18 @@ func (h *AgentProxyHandler) ServeProxy(w http.ResponseWriter, r *http.Request) {
 
 	proxyLog.V(1).Info("Proxying request", "namespace", namespace, "agent", agentName, "path", proxyPath, "method", r.Method)
 	proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func newAgentProxyDirector(target *url.URL, proxyPath, authHeader string) func(*http.Request) {
+	return func(req *http.Request) {
+		req.URL.Scheme = target.Scheme
+		req.URL.Host = target.Host
+		req.URL.Path = proxyPath
+		req.Host = target.Host
+		// Remove external Authorization header and inject OpenCode Basic Auth if configured
+		req.Header.Del("Authorization")
+		if authHeader != "" {
+			req.Header.Set("Authorization", authHeader)
+		}
+	}
 }
