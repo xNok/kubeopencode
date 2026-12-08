@@ -342,12 +342,41 @@ echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u $GITHUB_ACTOR --password-s
 | `Dockerfile` | `ARG VERSION` passed to Go ldflags at build time |
 | `.github/workflows/release-changeset.yaml` | Changesets PR automation & release trigger |
 | `.github/workflows/release.yaml` | Signed release pipeline (`workflow_call` & `v*` tags) |
+| `.github/workflows/prerelease.yaml` | Pre-release soak build workflow (protected soak branches or manual dispatch, reuses `release.yaml`) |
 | `.changeset/` | Pending changeset entries and config |
 | `CHANGELOG.md` / `website/docs/changelog.md` | Release changelog synced to website UI |
 | `scripts/sync-version.sh` / `scripts/sync-changelog.sh` | Version & changelog sync helpers |
 | `scripts/ci/sign-oci-artifact.sh` | Keyless Cosign OCI signing helper |
 | `ui/package.json` | UI version (auto-synced by `make ui-build`) |
 | `AGENTS.md` | Project status version |
+
+## Pre-Releases & Soaking Builds
+
+Before cutting a stable release or merging risky changes, you can publish pre-release images and Helm charts to soak in a live cluster without affecting `:latest`:
+
+### 1. Branch Soak Builds (`.github/workflows/prerelease.yaml`)
+
+For public-repository security, this workflow intentionally does **not** run on `pull_request`. It runs only on:
+- **Protected release/soak branches**: Push to `release/**`, `changeset-release/**`, or `prerelease/**`. Configure a GitHub Branch Protection rule / Ruleset on these patterns so only maintainers or your release bot can push to them.
+- **Manual dispatch**: Run `Pre-Release Soak Build` via `workflow_dispatch` (set `build_agents: true` if `agents/` changed).
+
+The workflow computes a SemVer pre-release version from `charts/kubeopencode/Chart.yaml` (e.g., `0.2.0-rc.<run>.<sha>` / `v0.2.0-rc.<run>.<sha>`), calls `.github/workflows/release.yaml` with `is_prerelease: true` and `create_github_release: false` (so full tests, Cosign signing, and Helm/image publishing run without touching `:latest`), and writes the exact `helm upgrade` command to the GitHub Actions run summary:
+
+```bash
+helm upgrade --install kubeopencode oci://ghcr.io/<org>/helm-charts/kubeopencode \
+  --version <version> \
+  --namespace kubeopencode-system \
+  --set controller.image.repository=ghcr.io/<org>/kubeopencode \
+  --set controller.image.tag=<tag> \
+  --set server.image.repository=ghcr.io/<org>/kubeopencode \
+  --set server.image.tag=<tag>
+```
+
+### 2. Tagged Pre-Releases (`.github/workflows/release.yaml`)
+
+Pushing any `v*` tag containing a hyphen (e.g., `v0.2.1-rc.1`, `v0.3.0-alpha.1`) runs the full release pipeline while automatically:
+- Skipping `:latest` container image tags
+- Marking the GitHub Release as a pre-release (`--prerelease`)
 
 ## CRD Change Reminder
 

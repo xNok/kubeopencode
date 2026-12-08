@@ -32,6 +32,16 @@ on:
         required: false
         type: string
         default: ''
+      is_prerelease:
+        description: 'Pre-release mode: skip :latest image tags and static version checks'
+        required: false
+        type: boolean
+        default: false
+      create_github_release:
+        description: 'Create GitHub Release(s) after publishing artifacts'
+        required: false
+        type: boolean
+        default: true
 
 env:
   GO_VERSION: "1.26"
@@ -57,6 +67,8 @@ jobs:
       devbox_tag: ${{ steps.resolve.outputs.devbox_tag }}
       release_attach: ${{ steps.resolve.outputs.release_attach }}
       attach_tag: ${{ steps.resolve.outputs.attach_tag }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+      create_github_release: ${{ steps.resolve.outputs.create_github_release }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -81,6 +93,21 @@ jobs:
             ATTACH_TAG="${RAW_TAG}"
           fi
 
+          IS_PRERELEASE="false"
+          if [ "${{ inputs.is_prerelease }}" = "true" ] || \
+             [[ "${CORE_TAG}" == *-* ]] || \
+             [[ "${CHART_VER}" == *-* ]] || \
+             [[ "${OPENCODE_TAG}" == *-* ]] || \
+             [[ "${DEVBOX_TAG}" == *-* ]] || \
+             [[ "${ATTACH_TAG}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          CREATE_GH_RELEASE="true"
+          if [ "${{ github.event_name }}" = "workflow_call" ] && [ "${{ inputs.create_github_release }}" = "false" ]; then
+            CREATE_GH_RELEASE="false"
+          fi
+
           {
             echo "org=${ORG}"
             echo "release_core=$([ -n "${CORE_TAG}" ] && echo true || echo false)"
@@ -94,6 +121,8 @@ jobs:
             echo "devbox_tag=${DEVBOX_TAG}"
             echo "release_attach=$([ -n "${ATTACH_TAG}" ] && echo true || echo false)"
             echo "attach_tag=${ATTACH_TAG}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "create_github_release=${CREATE_GH_RELEASE}"
           } >> "$GITHUB_OUTPUT"
 
   # Verify versions when releasing core or Helm chart
@@ -101,7 +130,7 @@ jobs:
     name: Verify Versions
     runs-on: ubuntu-latest
     needs: [prepare]
-    if: needs.prepare.outputs.release_core == 'true' || needs.prepare.outputs.release_helm == 'true'
+    if: (needs.prepare.outputs.release_core == 'true' || needs.prepare.outputs.release_helm == 'true') && needs.prepare.outputs.is_prerelease != 'true'
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -299,6 +328,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Compute image tags
+        id: meta
+        run: |
+          TAGS="${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:${{ needs.prepare.outputs.core_tag }}"
+          if [ "${{ needs.prepare.outputs.is_prerelease }}" != "true" ]; then
+            TAGS="${TAGS},${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:latest"
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push kubeopencode
         id: build-and-push
         uses: docker/build-push-action@v7
@@ -312,9 +350,7 @@ jobs:
             VERSION=${{ needs.prepare.outputs.core_tag }}
             GIT_COMMIT=${{ github.sha }}
             BUILD_TIME=${{ github.event.head_commit.timestamp }}
-          tags: |
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:${{ needs.prepare.outputs.core_tag }}
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode:latest
+          tags: ${{ steps.meta.outputs.tags }}
 
       - name: Sign kubeopencode image with Cosign
         run: |
@@ -367,6 +403,15 @@ jobs:
         id: rtk-version
         run: echo "version=$(grep '^RTK_VERSION' agents/Makefile | head -1 | sed 's/.*?= *//')" >> "$GITHUB_OUTPUT"
 
+      - name: Compute image tags
+        id: meta
+        run: |
+          TAGS="${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ needs.prepare.outputs.opencode_tag }}"
+          if [ "${{ needs.prepare.outputs.is_prerelease }}" != "true" ]; then
+            TAGS="${TAGS},${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:latest"
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push opencode agent
         id: build-and-push
         uses: docker/build-push-action@v7
@@ -379,9 +424,7 @@ jobs:
           build-args: |
             OPENCODE_VERSION=${{ steps.opencode-version.outputs.version }}
             RTK_VERSION=${{ steps.rtk-version.outputs.version }}
-          tags: |
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:${{ needs.prepare.outputs.opencode_tag }}
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-opencode:latest
+          tags: ${{ steps.meta.outputs.tags }}
 
       - name: Sign opencode agent image with Cosign
         run: |
@@ -430,6 +473,15 @@ jobs:
         id: rtk-version
         run: echo "version=$(grep '^RTK_VERSION' agents/Makefile | head -1 | sed 's/.*?= *//')" >> "$GITHUB_OUTPUT"
 
+      - name: Compute image tags
+        id: meta
+        run: |
+          TAGS="${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ needs.prepare.outputs.devbox_tag }}"
+          if [ "${{ needs.prepare.outputs.is_prerelease }}" != "true" ]; then
+            TAGS="${TAGS},${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:latest"
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push devbox agent
         id: build-and-push
         uses: docker/build-push-action@v7
@@ -441,9 +493,7 @@ jobs:
           cache-to: type=gha,mode=max
           build-args: |
             RTK_VERSION=${{ steps.rtk-version.outputs.version }}
-          tags: |
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:${{ needs.prepare.outputs.devbox_tag }}
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-devbox:latest
+          tags: ${{ steps.meta.outputs.tags }}
 
       - name: Sign devbox agent image with Cosign
         run: |
@@ -488,6 +538,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Compute image tags
+        id: meta
+        run: |
+          TAGS="${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ needs.prepare.outputs.attach_tag }}"
+          if [ "${{ needs.prepare.outputs.is_prerelease }}" != "true" ]; then
+            TAGS="${TAGS},${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:latest"
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push attach agent
         id: build-and-push
         uses: docker/build-push-action@v7
@@ -497,9 +556,7 @@ jobs:
           push: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          tags: |
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:${{ needs.prepare.outputs.attach_tag }}
-            ${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/kubeopencode-agent-attach:latest
+          tags: ${{ steps.meta.outputs.tags }}
 
       - name: Sign attach agent image with Cosign
         run: |
@@ -543,7 +600,14 @@ jobs:
         id: push-chart
         run: |
           mkdir -p dist
-          helm package charts/kubeopencode -d dist/
+          if [ "${{ needs.prepare.outputs.is_prerelease }}" = "true" ]; then
+            helm package charts/kubeopencode \
+              --version "${{ needs.prepare.outputs.chart_version }}" \
+              --app-version "${{ needs.prepare.outputs.core_tag }}" \
+              -d dist/
+          else
+            helm package charts/kubeopencode -d dist/
+          fi
           HELM_OUTPUT=$(helm push dist/kubeopencode-*.tgz oci://ghcr.io/${{ env.IMG_ORG }}/helm-charts 2>&1 | tee /dev/stderr)
           DIGEST=$(echo "$HELM_OUTPUT" | grep -oE 'sha256:[a-f0-9]{64}' | head -1)
           if [ -z "$DIGEST" ]; then
@@ -625,6 +689,7 @@ jobs:
     if: |
       always() &&
       needs.prepare.result == 'success' &&
+      needs.prepare.outputs.create_github_release == 'true' &&
       (needs.build-kubeopencode.result == 'success' || needs.build-kubeopencode.result == 'skipped') &&
       (needs.build-agent-opencode.result == 'success' || needs.build-agent-opencode.result == 'skipped') &&
       (needs.build-agent-devbox.result == 'success' || needs.build-agent-devbox.result == 'skipped') &&
