@@ -1,0 +1,5 @@
+packages:
+  - "charts/*"
+  - "agents/opencode"
+  - "agents/devbox"
+  - "agents/attach"

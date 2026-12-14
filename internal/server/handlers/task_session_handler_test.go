@@ -4,13 +4,17 @@ package handlers
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	kubeopenv1alpha1 "github.com/kubeopencode/kubeopencode/api/v1alpha1"
+	"github.com/kubeopencode/kubeopencode/internal/controller"
 )
 
 func TestResolveTaskSessionURL(t *testing.T) {
@@ -191,7 +195,7 @@ func TestResolveTaskSessionURL(t *testing.T) {
 				Build()
 
 			handler := NewTaskSessionHandler(k8sClient, clusterDomain)
-			_, sessionID, err := handler.resolveTaskSessionURL(context.Background(), tt.namespace, tt.taskName)
+			_, sessionID, _, err := handler.resolveTaskSessionURL(context.Background(), tt.namespace, tt.taskName)
 
 			if tt.wantErr != "" {
 				if err == nil {
@@ -210,5 +214,53 @@ func TestResolveTaskSessionURL(t *testing.T) {
 				t.Errorf("sessionID = %q, want %q", sessionID, tt.wantSessionID)
 			}
 		})
+	}
+}
+
+func TestTaskSessionHandler_ProxyToSessionInjectsBasicAuth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != controller.OpenCodeServerUsername || pass != "pw-123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/api/session/ses-1" {
+			// Force 404 to also verify legacy 1.x fallback sends Basic Auth
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/session/ses-1" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"ses-1"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	scheme := newTestScheme()
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      controller.ServerAuthSecretName("my-agent"),
+			Namespace: "default",
+		},
+		Data: map[string][]byte{
+			controller.ServerAuthPasswordKey: []byte("pw-123"),
+		},
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(secret).Build()
+	handler := NewTaskSessionHandler(k8sClient, "cluster.local")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/namespaces/default/tasks/my-task/session", nil)
+	req.Header.Set("Authorization", "Bearer external-token")
+	rec := httptest.NewRecorder()
+
+	handler.proxyToSession(rec, req, srv.URL, "default", "my-agent", "/api/session/ses-1", "")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+	}
+	if !containsSubstring(rec.Body.String(), `"ses-1"`) {
+		t.Errorf("expected body to contain ses-1, got %s", rec.Body.String())
 	}
 }

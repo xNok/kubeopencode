@@ -316,3 +316,28 @@ func TestTerminalSizeQueue(t *testing.T) {
 		t.Errorf("expected nil after close, got %v", size)
 	}
 }
+
+func TestBuildTerminalAttachCommand(t *testing.T) {
+	attachURL := "http://localhost:4096"
+	cmd := buildTerminalAttachCommand(attachURL)
+
+	if len(cmd) != 3 {
+		t.Fatalf("expected 3 command elements, got %d: %v", len(cmd), cmd)
+	}
+	if cmd[0] != "sh" || cmd[1] != "-c" {
+		t.Errorf("expected command prefix [sh -c], got %v", cmd[:2])
+	}
+
+	script := cmd[2]
+	expectedSubstrings := []string{
+		"/tools/opencode --help",
+		"--server",
+		"exec /tools/opencode --server http://localhost:4096",
+		"exec /tools/opencode attach http://localhost:4096",
+	}
+	for _, want := range expectedSubstrings {
+		if !containsSubstring(script, want) {
+			t.Errorf("script %q missing expected substring %q", script, want)
+		}
+	}
+}

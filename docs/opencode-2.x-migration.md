@@ -22,10 +22,13 @@ You do **not** need to migrate all your agents simultaneously. KubeOpenCode v0.2
 | Feature / Area | OpenCode 1.x | OpenCode 2.x | How KubeOpenCode Handles It |
 |---|---|---|---|
 | **Attach Flag** | `opencode run --attach <url>` | `opencode run --server <url>` | `pod_builder` dynamically checks flag support at runtime and uses `--server` or `--attach` |
+| **Non-Interactive Permissions** | `OPENCODE_PERMISSION={"*":"allow"}` | `opencode run --auto` | `pod_builder` passes `--auto` on OpenCode 2.x when `Agent.spec.config` has no custom `permission`, while retaining `OPENCODE_PERMISSION` for 1.x |
+| **Interactive Terminal / Attach** | `opencode attach <url>` | `opencode --server <url>` | Web terminal, share terminal, and `kubeoc agent attach` dynamically check `--server` support at runtime and use `--server` or `attach` |
 | **API Envelope** | Bare objects/arrays (`/session`) | Envelope format `{ "data": ... }` (`/api/session`) | `opencode_client` unwraps `{ "data": ... }` or reads bare responses transparently |
 | **Session Endpoints** | `/session/:id`, `/session/:id/prompt_async` | `/api/session/:id`, `/api/session/:id/prompt` | Controller & proxy query 2.x endpoints first and fall back to 1.x endpoints on 404 |
 | **Metrics & Cost** | Calculated by aggregating assistant messages | Included directly on session object (`session.Tokens`, `session.Cost`) | Controller reads direct fields when present, falling back to message aggregation |
 | **Health Check** | `/session/status` (HTTP 200) | `/session/status` (HTTP 200) | Controller probes `/session/status` (unauthenticated on both versions) |
+| **Server Authentication** | Unauthenticated unless `OPENCODE_SERVER_PASSWORD` is set | HTTP Basic Auth (`opencode` / `OPENCODE_PASSWORD`) enforced on all non-health endpoints | Controller provisions `{agent-name}-server-auth` Secret and injects `OPENCODE_PASSWORD` / Basic Auth across server, Task Pods, UI proxies, and `kubeoc` |
 | **CPU Instruction Set** | Standard x86_64 / arm64 | AVX2 required by default on x64 | KubeOpenCode provides an optional `OPENCODE_VARIANT=baseline` build argument |
 
 ---
