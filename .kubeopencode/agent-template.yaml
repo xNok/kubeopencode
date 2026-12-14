@@ -1,0 +1,53 @@
+apiVersion: kubeopencode.io/v1alpha1
+kind: AgentTemplate
+metadata:
+  name: kubeopencode-base
+  namespace: tenant-kubeopencode
+  labels:
+    app.kubernetes.io/part-of: kubeopencode
+    app.kubernetes.io/component: agent-template
+spec:
+  # OpenCode container images
+  agentImage: ghcr.io/xnok/kubeopencode-agent-opencode:latest
+  executorImage: ghcr.io/xnok/kubeopencode-agent-devbox:latest
+  attachImage: ghcr.io/xnok/kubeopencode-agent-attach:latest
+
+  workspaceDir: /workspace
+  serviceAccountName: kubeopencode-agent
+
+  # Git context with auto-sync: mounts repository at /workspace
+  contexts:
+    - name: repository
+      type: Git
+      git:
+        repository: https://github.com/xNok/kubeopencode.git
+        ref: main
+        sync:
+          enabled: true
+          interval: 5m
+          policy: HotReload
+      mountPath: .
+
+  # Opt-in RTK hooks: uses the rtk binary bundled in the default agent/devbox images
+  plugins:
+    - name: "opencode-rtk-plugin@^0.1.10"
+      target: server
+
+  # OpenCode LLM configuration (credentials and provider gateway injected by infra-bootstrap-tools)
+  config:
+    $schema: https://opencode.ai/config.json
+    model: google/gemini-flash-lite-latest
+    small_model: google/gemini-flash-lite-latest
+
+  # Pod specifications & security
+  podSpec:
+    labels:
+      app.kubernetes.io/part-of: kubeopencode
+    securityContext:
+      runAsNonRoot: true
+
+  # Concurrency limits and rate limiting
+  maxConcurrentTasks: 3
+  quota:
+    maxTaskStarts: 20
+    windowSeconds: 3600

@@ -1,0 +1,14 @@
+apiVersion: kubeopencode.io/v1alpha1
+kind: Agent
+metadata:
+  name: kubeopencode-agent
+  namespace: tenant-kubeopencode
+  labels:
+    app.kubernetes.io/part-of: kubeopencode
+    app.kubernetes.io/component: agent
+spec:
+  templateRef:
+    name: kubeopencode-base
+  profile: "KubeOpenCode Development and Maintenance Agent"
+  standby:
+    idleTimeout: "30m"
