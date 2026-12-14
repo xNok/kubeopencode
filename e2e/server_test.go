@@ -621,13 +621,43 @@ var _ = Describe("Agent Deployment E2E Tests", Label(LabelServer), func() {
 				return err == nil && pod != nil
 			}, timeout, interval).Should(BeTrue())
 
-			By("Verifying Pod command uses --attach flag")
+			By("Verifying Pod command supports --server, --auto, and --attach")
 			agentContainer := pod.Spec.Containers[0]
-			// Command should be ["sh", "-c", "opencode run --attach <url> ..."]
 			Expect(agentContainer.Command).Should(HaveLen(3))
 			Expect(agentContainer.Command[0]).Should(Equal("sh"))
+			Expect(agentContainer.Command[2]).Should(ContainSubstring("--server"))
+			Expect(agentContainer.Command[2]).Should(ContainSubstring("--auto"))
 			Expect(agentContainer.Command[2]).Should(ContainSubstring("--attach"))
 			Expect(agentContainer.Command[2]).Should(ContainSubstring(agentName))
+
+			By("Verifying per-Agent server-auth Secret and OPENCODE_PASSWORD env var")
+			authSecret := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name:      controller.ServerAuthSecretName(agentName),
+				Namespace: testNS,
+			}, authSecret)).Should(Succeed())
+			Expect(authSecret.Data[controller.ServerAuthPasswordKey]).ShouldNot(BeEmpty())
+
+			hasServerAuthEnv := func(envs []corev1.EnvVar) bool {
+				for _, e := range envs {
+					if e.Name == controller.OpenCodePasswordEnvVar &&
+						e.ValueFrom != nil &&
+						e.ValueFrom.SecretKeyRef != nil &&
+						e.ValueFrom.SecretKeyRef.Name == controller.ServerAuthSecretName(agentName) {
+						return true
+					}
+				}
+				return false
+			}
+			Expect(hasServerAuthEnv(agentContainer.Env)).Should(BeTrue(), "Task Pod should inject OPENCODE_PASSWORD SecretKeyRef")
+
+			deployment := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name:      controller.ServerDeploymentName(agentName),
+				Namespace: testNS,
+			}, deployment)).Should(Succeed())
+			Expect(hasServerAuthEnv(deployment.Spec.Template.Spec.Containers[0].Env)).Should(BeTrue(),
+				"Agent server Deployment should inject OPENCODE_PASSWORD SecretKeyRef")
 
 			By("Cleaning up")
 			Expect(k8sClient.Delete(ctx, task)).Should(Succeed())

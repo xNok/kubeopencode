@@ -4,8 +4,6 @@ package controller
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"fmt"
 	"time"
 
@@ -164,9 +162,5 @@ func (r *AgentReconciler) cleanupShare(ctx context.Context, agent *kubeopenv1alp
 
 // generateShareToken generates a cryptographically random token encoded as base64url.
 func generateShareToken() (string, error) {
-	b := make([]byte, ShareTokenLength)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("failed to read random bytes: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
+	return generateRandomToken(ShareTokenLength)
 }

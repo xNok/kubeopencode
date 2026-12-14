@@ -1,0 +1,97 @@
+# Copyright Contributors to the KubeOpenCode project
+name: Changesets Release
+
+on:
+  push:
+    branches:
+      - main
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: write
+  pull-requests: write
+  packages: write
+  id-token: write
+
+jobs:
+  changeset:
+    name: Version or Tag Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      has_releases: ${{ steps.plan.outputs.has_releases }}
+      core_tag: ${{ steps.plan.outputs.core_tag }}
+      chart_version: ${{ steps.plan.outputs.chart_version }}
+      opencode_tag: ${{ steps.plan.outputs.opencode_tag }}
+      devbox_tag: ${{ steps.plan.outputs.devbox_tag }}
+      attach_tag: ${{ steps.plan.outputs.attach_tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: "pnpm-lock.yaml"
+
+      - name: Install root dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Create Release PR or Push Release Tags
+        id: changesets
+        uses: changesets/action@v1
+        with:
+          version: pnpm run version-packages
+          publish: pnpm run publish-release
+          createGithubReleases: false
+          title: "chore(release): version packages"
+          commit: "chore(release): version packages"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Read hierarchical release plan
+        id: plan
+        run: |
+          if [ -f .release-plan.json ]; then
+            node -e '
+              const fs = require("fs");
+              const p = JSON.parse(fs.readFileSync(".release-plan.json", "utf8"));
+              const out = [
+                "has_releases=" + (p.hasReleases ? "true" : "false"),
+                "core_tag=" + (p.coreTag || ""),
+                "chart_version=" + (p.chartVersion || ""),
+                "opencode_tag=" + (p.opencodeTag || ""),
+                "devbox_tag=" + (p.devboxTag || ""),
+                "attach_tag=" + (p.attachTag || "")
+              ].join("\n") + "\n";
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+            '
+          else
+            echo "has_releases=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    name: Build, Sign & Publish Release
+    needs: [changeset]
+    if: needs.changeset.outputs.has_releases == 'true'
+    uses: ./.github/workflows/release.yaml
+    with:
+      core_tag: ${{ needs.changeset.outputs.core_tag }}
+      chart_version: ${{ needs.changeset.outputs.chart_version }}
+      opencode_tag: ${{ needs.changeset.outputs.opencode_tag }}
+      devbox_tag: ${{ needs.changeset.outputs.devbox_tag }}
+      attach_tag: ${{ needs.changeset.outputs.attach_tag }}
+    secrets: inherit

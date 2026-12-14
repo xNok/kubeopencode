@@ -1,10 +1,11 @@
 # OpenCode Tool Init Container
 #
-# This minimal image provides the OpenCode CLI binary for copying to shared volumes.
-# Used as an init container to provision OpenCode to work containers.
+# This minimal image provides the OpenCode CLI and RTK (Rust Token Killer) binaries
+# for copying to shared volumes. Used as an init container to provision tools to
+# work containers regardless of executor image.
 #
 # Architecture:
-#   Init Container (this image) → copies → /tools/opencode → Work Container uses it
+#   Init Container (this image) → copies → /tools/opencode, /tools/rtk → Work Container uses them
 #
 # Usage:
 #   # As init container in Kubernetes Pod:
@@ -23,19 +24,23 @@
 #           mountPath: /tools
 #
 # Binary Source:
-#   Downloaded from GitHub Releases: https://github.com/anomalyco/opencode/releases
-#   - Linux x64: opencode-linux-x64.tar.gz (glibc)
-#   - Linux arm64: opencode-linux-arm64.tar.gz (glibc)
+#   - OpenCode: https://github.com/anomalyco/opencode/releases
+#     - Linux x64: opencode-linux-x64.tar.gz (glibc)
+#     - Linux arm64: opencode-linux-arm64.tar.gz (glibc)
+#   - RTK: https://github.com/rtk-ai/rtk/releases
+#     - Linux x64: rtk-x86_64-unknown-linux-musl.tar.gz (static musl)
+#     - Linux arm64: rtk-aarch64-unknown-linux-musl.tar.gz (static musl)
 #
-# Note: The binary is a glibc variant, executed by the glibc-based work container.
-# The init container (Alpine) only stores and copies the binary — it does not run it.
-# The entrypoint version check gracefully skips if the binary is incompatible at copy time.
+# Note: OpenCode is a glibc variant, executed by the glibc-based work container;
+# RTK is statically linked (musl) so it works across any executor image.
+# The init container (Alpine) only stores and copies the binaries — it does not run them.
+# The entrypoint version check gracefully skips if a binary is incompatible at copy time.
 #
 # Version Management:
-#   OPENCODE_VERSION is defined in agents/Makefile (single source of truth).
-#   When building via make, it is passed automatically as --build-arg.
-#   For standalone docker build, you must pass it explicitly:
-#     docker build --build-arg OPENCODE_VERSION=1.15.0 -t opencode .
+#   OPENCODE_VERSION and RTK_VERSION are defined in agents/Makefile (single source of truth).
+#   When building via make, they are passed automatically as --build-arg.
+#   For standalone docker build, pass them explicitly:
+#     docker build --build-arg OPENCODE_VERSION=2.3.2 --build-arg RTK_VERSION=1.3.0 -t opencode .
 #
 
 # Stage 1: download and verify the binary using glibc (Debian)
@@ -78,16 +83,37 @@ RUN set -ex; \
     # Verify the binary
     /opencode --version | tee /opencode-version
 
-# Stage 2: minimal Alpine image that carries the binary
+# RTK version to download — single source of truth: agents/Makefile (RTK_VERSION variable).
+ARG RTK_VERSION=1.3.0
+RUN set -ex; \
+    case "${TARGETARCH}" in \
+        amd64) RTK_TARGET="x86_64-unknown-linux-musl" ;; \
+        arm64) RTK_TARGET="aarch64-unknown-linux-musl" ;; \
+        *) echo "Unsupported architecture: ${TARGETARCH}" && exit 1 ;; \
+    esac; \
+    FILENAME="rtk-${RTK_TARGET}.tar.gz"; \
+    URL="https://github.com/rtk-ai/rtk/releases/download/v${RTK_VERSION}/${FILENAME}"; \
+    echo "Downloading RTK v${RTK_VERSION} from ${URL}..."; \
+    curl --retry 5 --retry-delay 3 --retry-all-errors -fsSL "${URL}" -o /tmp/rtk.tar.gz; \
+    tar -xzf /tmp/rtk.tar.gz -C /tmp rtk; \
+    mv /tmp/rtk /rtk; \
+    chmod +x /rtk; \
+    rm -f /tmp/rtk.tar.gz; \
+    /rtk --version | tee /rtk-version
+
+# Stage 2: minimal Alpine image that carries the binaries
 FROM alpine:3.24.1
 
 # Default environment variables
 ENV TOOLS_DIR=/tools
 ENV OPENCODE_BIN=opencode
+ENV RTK_BIN=rtk
 
-# Copy entrypoint script
+# Copy binaries and entrypoint script
 COPY --from=downloader /opencode /opencode
 COPY --from=downloader /opencode-version /opencode-version
+COPY --from=downloader /rtk /rtk
+COPY --from=downloader /rtk-version /rtk-version
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 

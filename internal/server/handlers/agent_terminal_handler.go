@@ -96,8 +96,21 @@ func (q *terminalSizeQueue) Next() *remotecommand.TerminalSize {
 	return size
 }
 
+// buildTerminalAttachCommand returns the pod exec command to attach an interactive
+// OpenCode TUI session to the agent's server.
+// OpenCode 2.x uses `opencode --server <url>`, while OpenCode 1.x uses `opencode attach <url>`.
+// Detects --server support at runtime for dual-version compatibility.
+func buildTerminalAttachCommand(attachURL string) []string {
+	script := fmt.Sprintf(
+		`if /tools/opencode --help 2>&1 | grep -q -- '--server'; then exec /tools/opencode --server %s; else exec /tools/opencode attach %s; fi`,
+		attachURL, attachURL,
+	)
+	return []string{"sh", "-c", script}
+}
+
 // ServeTerminal upgrades the HTTP connection to WebSocket and bridges it to
-// a pod exec session running "opencode attach" in the agent's server pod.
+// a pod exec session attaching an interactive OpenCode TUI session in the
+// agent's server pod (supporting both OpenCode 2.x --server and 1.x attach).
 //
 // Includes automatic retry for transient exec failures (e.g., exit code 137)
 // that occur when the agent's server is not yet fully initialized after resume.
@@ -222,7 +235,7 @@ func (h *AgentTerminalHandler) ServeTerminal(w http.ResponseWriter, r *http.Requ
 			SubResource("exec").
 			VersionedParams(&corev1.PodExecOptions{
 				Container: containerName,
-				Command:   []string{"/tools/opencode", "attach", attachURL},
+				Command:   buildTerminalAttachCommand(attachURL),
 				Stdin:     true,
 				Stdout:    true,
 				TTY:       true,

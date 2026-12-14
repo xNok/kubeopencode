@@ -17,6 +17,7 @@ import (
 // OpenCode server instance.
 type OpenCodeClient struct {
 	httpClient *http.Client
+	password   string
 }
 
 // NewOpenCodeClient creates a new OpenCode API client with sensible defaults.
@@ -25,6 +26,15 @@ func NewOpenCodeClient() *OpenCodeClient {
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
 		},
+	}
+}
+
+// WithPassword returns a copy of the OpenCodeClient configured with the given
+// server password for HTTP Basic Authentication.
+func (c *OpenCodeClient) WithPassword(password string) *OpenCodeClient {
+	return &OpenCodeClient{
+		httpClient: c.httpClient,
+		password:   password,
 	}
 }
 
@@ -104,6 +114,9 @@ func (c *OpenCodeClient) getWithFallback(ctx context.Context, apiURL, legacyURL 
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
+	if c.password != "" {
+		req.SetBasicAuth(OpenCodeServerUsername, c.password)
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -114,6 +127,9 @@ func (c *OpenCodeClient) getWithFallback(ctx context.Context, apiURL, legacyURL 
 	if resp.StatusCode == http.StatusNotFound && legacyURL != "" && legacyURL != apiURL {
 		legacyReq, err := http.NewRequestWithContext(ctx, http.MethodGet, legacyURL, nil)
 		if err == nil {
+			if c.password != "" {
+				legacyReq.SetBasicAuth(OpenCodeServerUsername, c.password)
+			}
 			legacyResp, err := c.httpClient.Do(legacyReq)
 			if err == nil {
 				defer func() { _ = legacyResp.Body.Close() }()

@@ -2943,3 +2943,38 @@ func TestBuildServerDeployment_OTelEnableLLMTraces(t *testing.T) {
 		t.Error("expected OPENCODE_CONFIG_CONTENT to be set when enableLLMTraces is true")
 	}
 }
+
+func TestBuildServerDeployment_ServerAuthPassword(t *testing.T) {
+	agent := &kubeopenv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-agent",
+			Namespace: "default",
+		},
+		Spec: kubeopenv1alpha1.AgentSpec{},
+	}
+	cfg := agentConfig{
+		executorImage: "test-executor:v2.0.0",
+		agentImage:    "test-agent:v2.0.0",
+		workspaceDir:  "/workspace",
+	}
+
+	deployment := BuildServerDeployment(agent, cfg, defaultSystemConfig(), nil, nil, nil, nil, nil)
+	container := deployment.Spec.Template.Spec.Containers[0]
+
+	var found *corev1.EnvVar
+	for i := range container.Env {
+		if container.Env[i].Name == OpenCodePasswordEnvVar {
+			found = &container.Env[i]
+			break
+		}
+	}
+	if found == nil || found.ValueFrom == nil || found.ValueFrom.SecretKeyRef == nil {
+		t.Fatalf("expected OPENCODE_PASSWORD SecretKeyRef env var on server container, got %+v", found)
+	}
+	if found.ValueFrom.SecretKeyRef.Name != "test-agent-server-auth" {
+		t.Errorf("SecretKeyRef.Name = %q, want %q", found.ValueFrom.SecretKeyRef.Name, "test-agent-server-auth")
+	}
+	if found.ValueFrom.SecretKeyRef.Key != ServerAuthPasswordKey {
+		t.Errorf("SecretKeyRef.Key = %q, want %q", found.ValueFrom.SecretKeyRef.Key, ServerAuthPasswordKey)
+	}
+}

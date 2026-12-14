@@ -6,6 +6,10 @@ on:
     paths:
       - 'website/**'
       - 'docs/**'
+      - 'CHANGELOG.md'
+      - 'charts/**/CHANGELOG.md'
+      - 'agents/**/CHANGELOG.md'
+      - 'scripts/sync-changelog.sh'
 
 permissions:
   contents: read
@@ -31,6 +35,9 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: website/pnpm-lock.yaml
+
+      - name: Sync changelog
+        run: ./scripts/sync-changelog.sh
 
       - name: Install dependencies
         working-directory: website

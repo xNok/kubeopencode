@@ -44,6 +44,9 @@ ADRs document significant architectural and design decisions along with their co
 | 0031 | [OpenTelemetry Observability for Tasks and Agents](0031-opentelemetry-observability.md) | |
 | 0036 | [Agent Registry — Enterprise Agent Asset Management and Visual Agent Assembly](0036-agent-registry.md) | |
 | 0045 | [OpenCode 2.x Session Hygiene, Native Web UI Proxy, and Live Config Reload](0045-opencode2-session-hygiene-webui-reload.md) | 2026-12-06 |
+| 0044 | [Zero-Scan Task Telemetry (Cost, Tokens, Diffs, and Memory)](0044-opencode2-zero-scan-telemetry.md) | 2026-12-06 |
+| 0043 | [Native Git Worktree Isolation for Concurrent Tasks](0043-opencode2-worktree-isolation.md) | 2026-12-06 |
+| 0042 | [OpenCode 2.x Server Authentication and Per-Invocation Permissions](0042-opencode2-auth-and-permissions.md) | 2026-12-06 |
 
 ## Archived ADRs
 
