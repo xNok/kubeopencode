@@ -314,3 +314,37 @@ func TestGetSessionDiff_V2(t *testing.T) {
 		t.Errorf("expected diff for main.go, got %+v", got)
 	}
 }
+
+func TestWithPassword_SendsBasicAuth(t *testing.T) {
+	var seenUser, seenPass string
+	var seenOK bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenUser, seenPass, seenOK = r.BasicAuth()
+		if !seenOK || seenUser != OpenCodeServerUsername || seenPass != "secret-pw" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/api/session" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]OpenCodeSession{newSession("ses_1", "title", 100)})
+	}))
+	defer srv.Close()
+
+	base := NewOpenCodeClient()
+	authed := base.WithPassword("secret-pw")
+
+	session, err := authed.FindSessionByTitle(context.Background(), srv.URL, "title")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if session == nil || session.ID != "ses_1" {
+		t.Errorf("expected ses_1, got %+v", session)
+	}
+	if !seenOK || seenUser != OpenCodeServerUsername || seenPass != "secret-pw" {
+		t.Errorf("expected BasicAuth (%s, secret-pw), got (%s, %s, ok=%v)", OpenCodeServerUsername, seenUser, seenPass, seenOK)
+	}
+}

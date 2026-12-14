@@ -130,6 +130,14 @@ rules:
 - Supports both environment variable and file-based credential mounting
 - Git authentication via SecretRef (HTTPS or SSH)
 
+### Agent Server Authentication (OpenCode 2.x)
+
+OpenCode 2.x servers enforce HTTP Basic Authentication (username `opencode`, password from `OPENCODE_PASSWORD`) on all API endpoints except `/session/status`. For each `Agent`, the controller automatically provisions a random 32-byte password stored in an owner-referenced Secret named `{agent-name}-server-auth`:
+
+- The controller injects `OPENCODE_PASSWORD` via `secretKeyRef` into the Agent server Deployment and `agentRef` Task Pods.
+- Controller session lookups (`OpenCodeClient`) and `kubeopencode-server` proxy endpoints (`AgentProxyHandler`, `TaskSessionHandler`) authenticate using this Secret.
+- `kubeopencode-server` reads `{agent-name}-server-auth` using its own ServiceAccount after enforcing the user's RBAC on the `Agent` or `Task`, so UI users do **not** require Kubernetes `secrets` read permissions.
+
 ### Git Authentication for Private Repositories
 
 When a Git context references a private repository, use `secretRef` to provide credentials.

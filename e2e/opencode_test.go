@@ -119,6 +119,12 @@ var _ = Describe("OpenCode E2E Tests", Label(LabelOpenCode), func() {
 			// SCC compatibility
 			Expect(envMap).Should(HaveKey("HOME"))
 			Expect(envMap).Should(HaveKey("SHELL"))
+
+			// OpenCode 2.x server authentication SecretKeyRef
+			Expect(agentContainer.Env).Should(ContainElement(SatisfyAll(
+				HaveField("Name", controller.OpenCodePasswordEnvVar),
+				HaveField("ValueFrom.SecretKeyRef.Name", controller.ServerAuthSecretName(agentName)),
+			)))
 		})
 
 		It("should execute a simple task to completion", func() {
@@ -146,9 +152,11 @@ var _ = Describe("OpenCode E2E Tests", Label(LabelOpenCode), func() {
 				return err == nil && pod != nil
 			}, timeout, interval).Should(BeTrue())
 
-			By("Verifying Task Pod uses --attach command")
+			By("Verifying Task Pod command supports --server, --auto, and --attach")
 			agentContainer := pod.Spec.Containers[0]
 			Expect(agentContainer.Command).Should(HaveLen(3))
+			Expect(agentContainer.Command[2]).Should(ContainSubstring("--server"))
+			Expect(agentContainer.Command[2]).Should(ContainSubstring("--auto"))
 			Expect(agentContainer.Command[2]).Should(ContainSubstring("--attach"))
 			Expect(agentContainer.Command[2]).Should(ContainSubstring(fmt.Sprintf("%s.%s.svc", agentName, testNS)))
 

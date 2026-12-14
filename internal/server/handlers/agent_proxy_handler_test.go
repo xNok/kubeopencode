@@ -5,10 +5,13 @@ package handlers
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/kubeopencode/kubeopencode/internal/controller"
 )
 
 func TestNormalizeProxyPath(t *testing.T) {
@@ -168,4 +171,21 @@ type testAgentSetup struct {
 	namespace string
 	url       string
 	suspended bool
+}
+
+func TestNewAgentProxyDirector_InjectsServerAuthBasicHeader(t *testing.T) {
+	target, _ := url.Parse("http://my-agent.default.svc.cluster.local:4096")
+	authHeader := controller.OpenCodeBasicAuthHeader("pw-secret")
+	director := newAgentProxyDirector(target, "/api/session", authHeader)
+
+	req, _ := http.NewRequest(http.MethodGet, "http://external/proxy/api/session", nil)
+	req.Header.Set("Authorization", "Bearer external-k8s-token")
+	director(req)
+
+	if got := req.Header.Get("Authorization"); got != authHeader {
+		t.Errorf("Authorization = %q, want %q", got, authHeader)
+	}
+	if req.URL.Path != "/api/session" {
+		t.Errorf("URL.Path = %q, want /api/session", req.URL.Path)
+	}
 }

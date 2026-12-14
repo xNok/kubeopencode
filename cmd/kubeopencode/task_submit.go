@@ -153,18 +153,39 @@ collectErrors:
 	return nil
 }
 
+func openCodePassword() string {
+	if pw := os.Getenv("OPENCODE_PASSWORD"); pw != "" {
+		return pw
+	}
+	return os.Getenv("OPENCODE_SERVER_PASSWORD")
+}
+
+func doOpenCodeRequest(client *http.Client, method, targetURL, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequest(method, targetURL, body)
+	if err != nil {
+		return nil, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if pw := openCodePassword(); pw != "" {
+		req.SetBasicAuth("opencode", pw)
+	}
+	return client.Do(req) //nolint:gosec // Internal OpenCode server URL from task-submit flag
+}
+
 func createSession(client *http.Client, serverURL string) (string, error) {
 	// Create session with all permissions allowed.
 	// Tasks are non-interactive — they run to completion.
-	// For interactive sessions, users use `opencode attach` directly.
+	// For interactive sessions, users use `opencode --server` / `opencode attach` directly.
 	payload := `{"permissions":{"*":"allow"},"permission":{"*":"allow"}}`
 
 	// Try OpenCode 2.x endpoint first
-	resp, err := client.Post(serverURL+"/api/session", "application/json", bytes.NewBufferString(payload))
+	resp, err := doOpenCodeRequest(client, http.MethodPost, serverURL+"/api/session", "application/json", bytes.NewBufferString(payload))
 	if err == nil && resp.StatusCode == http.StatusNotFound {
 		_ = resp.Body.Close()
 		// Fallback to legacy OpenCode 1.x endpoint
-		resp, err = client.Post(serverURL+"/session", "application/json", bytes.NewBufferString(payload))
+		resp, err = doOpenCodeRequest(client, http.MethodPost, serverURL+"/session", "application/json", bytes.NewBufferString(payload))
 	}
 	if err != nil {
 		return "", err
@@ -198,7 +219,9 @@ func submitPrompt(client *http.Client, serverURL, sessionID, prompt string) erro
 		return err
 	}
 
-	resp, err := client.Post(
+	resp, err := doOpenCodeRequest(
+		client,
+		http.MethodPost,
 		fmt.Sprintf("%s/api/session/%s/prompt", serverURL, sessionID),
 		"application/json",
 		bytes.NewBuffer(v2Payload),
@@ -217,7 +240,9 @@ func submitPrompt(client *http.Client, serverURL, sessionID, prompt string) erro
 		if mErr != nil {
 			return mErr
 		}
-		resp, err = client.Post(
+		resp, err = doOpenCodeRequest(
+			client,
+			http.MethodPost,
 			fmt.Sprintf("%s/session/%s/prompt_async", serverURL, sessionID),
 			"application/json",
 			bytes.NewBuffer(v1Payload),
@@ -245,7 +270,7 @@ func waitForIdle(client *http.Client, serverURL, sessionID string) error {
 		<-ticker.C
 
 		// Try OpenCode 2.x active sessions endpoint first
-		resp, err := client.Get(serverURL + "/api/session/active")
+		resp, err := doOpenCodeRequest(client, http.MethodGet, serverURL+"/api/session/active", "", nil)
 		if err == nil && resp.StatusCode == http.StatusOK {
 			var active sessionActiveResponse
 			if err := json.NewDecoder(resp.Body).Decode(&active); err == nil {
@@ -264,7 +289,7 @@ func waitForIdle(client *http.Client, serverURL, sessionID string) error {
 		}
 
 		// Fallback to legacy OpenCode 1.x /session/status endpoint
-		resp, err = client.Get(serverURL + "/session/status")
+		resp, err = doOpenCodeRequest(client, http.MethodGet, serverURL+"/session/status", "", nil)
 		if err != nil {
 			fmt.Printf("[task-submit] warning: failed to poll status: %v\n", err)
 			continue
@@ -306,12 +331,12 @@ func streamEvents(serverURL, sessionID string, done chan struct{}, sessionErrors
 	client := &http.Client{Timeout: 0}
 
 	// Try OpenCode 2.x /api/event first, fallback to /event
-	resp, err := client.Get(serverURL + "/api/event")
+	resp, err := doOpenCodeRequest(client, http.MethodGet, serverURL+"/api/event", "", nil)
 	if err != nil || (resp != nil && resp.StatusCode == http.StatusNotFound) {
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
-		resp, err = client.Get(serverURL + "/event")
+		resp, err = doOpenCodeRequest(client, http.MethodGet, serverURL+"/event", "", nil)
 	}
 	if err != nil {
 		fmt.Printf("[task-submit] warning: failed to connect to SSE: %v\n", err)

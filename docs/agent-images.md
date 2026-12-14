@@ -6,7 +6,7 @@ KubeOpenCode provides **template agent images** that serve as starting points fo
 
 KubeOpenCode uses multiple container images:
 
-1. **Init Container** (`agentImage`): Contains the OpenCode CLI, copies it to a shared `/tools` volume
+1. **Init Container** (`agentImage`): Contains the OpenCode CLI and `rtk` binaries, copies both to a shared `/tools` volume (which is prepended to `PATH` in the worker container)
 2. **Worker Container** (`executorImage`): Your development environment that runs `opencode serve` in Agent Deployments, or `opencode run` in ephemeral template-based Task Pods
 3. **Attach Container** (`attachImage`): Lightweight image (~25MB) used by Task Pods that connect to a running Agent via `opencode run --attach`
 
@@ -14,8 +14,8 @@ KubeOpenCode uses multiple container images:
 
 | Image | Type | Description |
 |-------|------|-------------|
-| `opencode` | Init Container | OpenCode CLI binary |
-| `devbox` | Worker (Executor) | Universal development environment with Go, Node, Python, kubectl, helm |
+| `opencode` | Init Container | OpenCode CLI + `rtk` binary (copied to `/tools`; RTK hooks opt-in via plugin) |
+| `devbox` | Worker (Executor) | Universal development environment with Go, Node, Python, kubectl, helm, `rtk` |
 | `attach` | Attach Container | Lightweight image for connecting to Agent servers |
 | `echo` | Testing | Minimal Alpine image for E2E testing |
 
