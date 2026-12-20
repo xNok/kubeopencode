@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -346,5 +347,65 @@ func TestWithPassword_SendsBasicAuth(t *testing.T) {
 	}
 	if !seenOK || seenUser != OpenCodeServerUsername || seenPass != "secret-pw" {
 		t.Errorf("expected BasicAuth (%s, secret-pw), got (%s, %s, ok=%v)", OpenCodeServerUsername, seenUser, seenPass, seenOK)
+	}
+}
+
+func TestOpenCodeSession_DirectStats(t *testing.T) {
+	v1 := newSession("ses_v1", "t", 100)
+	if v1.HasDirectStats() {
+		t.Error("expected v1 session without cost/tokens to report HasDirectStats=false")
+	}
+	if v1.DirectStats() != nil {
+		t.Error("expected nil DirectStats for v1 session")
+	}
+
+	raw := `{
+		"data": {
+			"id": "ses_v2",
+			"title": "t",
+			"cost": 0.125,
+			"tokens": {
+				"input": 1000,
+				"output": 250,
+				"reasoning": 50,
+				"cache": { "read": 400, "write": 100 }
+			}
+		}
+	}`
+	v2, err := decodeSession([]byte(raw))
+	if err != nil {
+		t.Fatalf("decodeSession failed: %v", err)
+	}
+	if !v2.HasDirectStats() {
+		t.Fatal("expected v2 session to report HasDirectStats=true")
+	}
+	stats := v2.DirectStats()
+	if stats == nil {
+		t.Fatal("expected non-nil DirectStats")
+	}
+	if stats.Cost != 0.125 {
+		t.Errorf("Cost = %v, want 0.125", stats.Cost)
+	}
+	if stats.Tokens.Input != 1000 || stats.Tokens.Output != 250 || stats.Tokens.Reasoning != 50 || stats.Tokens.Cache != 500 {
+		t.Errorf("unexpected token counts: %+v", stats.Tokens)
+	}
+}
+
+func TestOpenCodeClient_BoundedResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(strings.Repeat("x", 128)))
+	}))
+	defer srv.Close()
+
+	client := NewOpenCodeClient()
+	client.maxResponseBytes = 64
+
+	_, err := client.getWithFallback(context.Background(), srv.URL+"/api/session", "")
+	if err == nil {
+		t.Fatal("expected error for oversized response, got nil")
+	}
+	if !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }

@@ -12,12 +12,16 @@ import (
 	"time"
 )
 
+// defaultMaxResponseBytes caps HTTP responses from OpenCode servers to protect controller memory.
+const defaultMaxResponseBytes int64 = 10 * 1024 * 1024
+
 // OpenCodeClient provides an HTTP client for interacting with the OpenCode server API.
 // It is used by the Task controller to query session information from an Agent's
 // OpenCode server instance.
 type OpenCodeClient struct {
-	httpClient *http.Client
-	password   string
+	httpClient       *http.Client
+	password         string
+	maxResponseBytes int64
 }
 
 // NewOpenCodeClient creates a new OpenCode API client with sensible defaults.
@@ -26,6 +30,7 @@ func NewOpenCodeClient() *OpenCodeClient {
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
 		},
+		maxResponseBytes: defaultMaxResponseBytes,
 	}
 }
 
@@ -33,8 +38,9 @@ func NewOpenCodeClient() *OpenCodeClient {
 // server password for HTTP Basic Authentication.
 func (c *OpenCodeClient) WithPassword(password string) *OpenCodeClient {
 	return &OpenCodeClient{
-		httpClient: c.httpClient,
-		password:   password,
+		httpClient:       c.httpClient,
+		password:         password,
+		maxResponseBytes: c.maxResponseBytes,
 	}
 }
 
@@ -108,6 +114,46 @@ type AssistantMessageData struct {
 	}
 }
 
+// HasDirectStats reports whether the session object already carries OpenCode 2.x
+// aggregated token or cost telemetry without requiring message scanning.
+func (s *OpenCodeSession) HasDirectStats() bool {
+	return s != nil && (s.Tokens != nil || s.Cost != nil)
+}
+
+// DirectStats converts OpenCode 2.x session-level cost and token fields into
+// AssistantMessageData. Returns nil when direct stats are not present.
+func (s *OpenCodeSession) DirectStats() *AssistantMessageData {
+	if !s.HasDirectStats() {
+		return nil
+	}
+	stats := &AssistantMessageData{}
+	if s.Cost != nil {
+		stats.Cost = *s.Cost
+	}
+	if s.Tokens != nil {
+		stats.Tokens.Input = s.Tokens.Input
+		stats.Tokens.Output = s.Tokens.Output
+		stats.Tokens.Reasoning = s.Tokens.Reasoning
+		stats.Tokens.Cache = s.Tokens.Cache.Read + s.Tokens.Cache.Write
+	}
+	return stats
+}
+
+// readBoundedBody reads at most limit bytes from r, failing if the payload exceeds limit.
+func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		limit = defaultMaxResponseBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading response: %w", err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("response body exceeds maximum allowed size of %d bytes", limit)
+	}
+	return data, nil
+}
+
 // getWithFallback performs a GET request against apiURL, falling back to legacyURL if apiURL returns 404.
 func (c *OpenCodeClient) getWithFallback(ctx context.Context, apiURL, legacyURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
@@ -134,15 +180,15 @@ func (c *OpenCodeClient) getWithFallback(ctx context.Context, apiURL, legacyURL 
 			if err == nil {
 				defer func() { _ = legacyResp.Body.Close() }()
 				if legacyResp.StatusCode == http.StatusOK {
-					return io.ReadAll(legacyResp.Body)
+					return readBoundedBody(legacyResp.Body, c.maxResponseBytes)
 				}
 			}
 		}
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body, c.maxResponseBytes)
 	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
+		return nil, err
 	}
 
 	if resp.StatusCode != http.StatusOK {
