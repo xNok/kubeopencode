@@ -2,11 +2,15 @@
 
 ## Status
 
-Proposed (Refines [ADR 0035](0035-task-session-integration.md); complements [ADR 0040](0040-opentelemetry-metrics-observability.md))
+Implemented (Refines [ADR 0035](0035-task-session-integration.md); complements [ADR 0040](0040-opentelemetry-metrics-observability.md))
 
 ## Date
 
 2026-12-06
+
+## Implemented
+
+2026-12-20
 
 ## Context
 
@@ -39,18 +43,17 @@ Eliminate full message-history downloads and stdout/output scanning in the contr
 
 ## Implementation Plan & Acceptance Criteria
 
-- [ ] **OpenCode Client (`internal/controller/opencode_client.go`)**:
-  - Verify OpenCode 2.x `GET /api/session/:id` response fields (`tokens`, `cost`, `summary`, message count) and map all fields cleanly.
-  - Add bounded reading (`maxResponseBytes`) in `getWithFallback` to prevent unbounded memory allocation in the controller.
-- [ ] **Task Reconciler (`internal/controller/task_controller.go`)**:
-  - Short-circuit `resolveSessionInfo` when `session.Tokens != nil || session.Cost != nil` so `GetSessionMessages` is **not** called on OpenCode 2.x sessions.
-  - Retain `AggregateMessageStats` only as a fallback when direct session stats are absent (OpenCode 1.x).
-- [ ] **Metrics (`internal/controller/metrics.go`)**:
-  - Record Task cost and token metrics once upon `SessionSummary` resolution (guarded against double-counting on repeated reconciles).
-- [ ] **Tests**:
-  - Unit tests in `opencode_client_test.go` and `task_controller_test.go` asserting `GET /api/session/:id/message` is **never called** when 2.x `session.Tokens`/`session.Cost` are present, and verifying 1.x fallback still works when absent.
-  - Unit test verifying oversized responses are safely bounded.
-- [ ] **Docs**: Update `docs/adr/0035-task-session-integration.md` (cross-reference ADR 0044), `website/docs/features.md`, and `docs/opencode-2.x-migration.md`.
+- [x] **OpenCode Client (`internal/controller/opencode_client.go`)**:
+  - Mapped OpenCode 2.x `tokens`, `cost`, and `summary` fields via `HasDirectStats()` / `DirectStats()`.
+  - Added bounded reading (`maxResponseBytes` / `readBoundedBody`) in `getWithFallback` to prevent unbounded memory allocation in the controller.
+- [x] **Task Reconciler (`internal/controller/task_controller.go`)**:
+  - Short-circuits `resolveSessionInfo` when `session.HasDirectStats()` is true so `GetSessionMessages` is **not** called on OpenCode 2.x sessions (with lightweight `GetSessionDiff` fallback when `session.Summary` is absent).
+  - Retains `AggregateMessageStats` only as a fallback when direct session stats are absent (OpenCode 1.x).
+- [x] **Metrics (`internal/controller/metrics.go`)**:
+  - Records `kubeopencode_task_cost_dollars_total` and `kubeopencode_task_tokens_total` once upon initial `SessionSummary` resolution (guarded against double-counting on repeated reconciles).
+- [x] **Tests**:
+  - Unit tests in `opencode_client_test.go` and `task_telemetry_test.go` asserting `/message` is **never called** when 2.x `session.Tokens`/`session.Cost` are present, verifying 1.x fallback, and verifying bounded response errors.
+- [x] **Docs**: Updated `docs/adr/0035-task-session-integration.md`, `docs/adr/README.md`, and `docs/opencode-2.x-migration.md`.
 
 ## Consequences
 

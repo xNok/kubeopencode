@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (Phase 1 + Phase 3 implemented; Phase 2 Session Proxy API pending)
+Accepted (Phase 1 + Phase 3 implemented; Phase 2 Session Proxy API pending; refined by [ADR 0044](0044-opencode2-zero-scan-telemetry.md) for OpenCode 2.x zero-scan telemetry)
 
 ## Date
 

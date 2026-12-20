@@ -746,17 +746,27 @@ func (r *TaskReconciler) resolveSessionInfo(ctx context.Context, task *kubeopenv
 		return
 	}
 
+	hadSummary := task.Status.Session.Summary != nil
+
 	// Populate session ID
 	task.Status.Session.ID = session.ID
 	log.Info("resolved session for task", "sessionID", session.ID, "agent", agentName)
 
-	// Aggregate message stats (best-effort). Uses the already-fetched session
-	// for file change summary, only fetches messages for token/cost aggregation.
-	aggregated, messageCount, err := ocClient.AggregateMessageStats(ctx, serverURL, session.ID)
-	if err != nil {
-		log.V(1).Info("cannot aggregate session summary", "sessionID", session.ID, "error", err)
-		// Still keep session ID and URL even if summary fails
-		return
+	// Prefer OpenCode 2.x direct session stats to avoid downloading and scanning
+	// the entire message history; fall back to AggregateMessageStats only for 1.x.
+	var (
+		aggregated   *AssistantMessageData
+		messageCount int32
+	)
+	if session.HasDirectStats() {
+		aggregated = session.DirectStats()
+	} else {
+		aggregated, messageCount, err = ocClient.AggregateMessageStats(ctx, serverURL, session.ID)
+		if err != nil {
+			log.V(1).Info("cannot aggregate session summary", "sessionID", session.ID, "error", err)
+			// Still keep session ID and URL even if summary fails
+			return
+		}
 	}
 
 	summary := &kubeopenv1alpha1.SessionSummary{
@@ -777,9 +787,19 @@ func (r *TaskReconciler) resolveSessionInfo(ctx context.Context, task *kubeopenv
 		summary.FilesChanged = session.Summary.Files
 		summary.Additions = session.Summary.Additions
 		summary.Deletions = session.Summary.Deletions
+	} else if diffs, diffErr := ocClient.GetSessionDiff(ctx, serverURL, session.ID); diffErr == nil && len(diffs) > 0 {
+		for _, d := range diffs {
+			summary.FilesChanged++
+			summary.Additions += d.Additions
+			summary.Deletions += d.Deletions
+		}
 	}
 
 	task.Status.Session.Summary = summary
+
+	if !hadSummary && aggregated != nil {
+		recordTaskTelemetryMetrics(task.Namespace, agentName, aggregated.Cost, summary.TokenUsage)
+	}
 }
 
 // SetupWithManager sets up the controller with the Manager.
