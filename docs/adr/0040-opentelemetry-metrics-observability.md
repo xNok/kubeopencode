@@ -14,7 +14,7 @@ Implemented (Phase 1)
 
 ## Context
 
-This ADR supersedes [ADR 0031](0031-opentelemetry-observability.md) with updated findings based on direct source-code analysis of OpenCode's current OpenTelemetry support and the latest OTel GenAI Semantic Conventions.
+This ADR supersedes [ADR 0031](archived/0031-opentelemetry-observability.md) with updated findings based on direct source-code analysis of OpenCode's current OpenTelemetry support and the latest OTel GenAI Semantic Conventions.
 
 ### OpenCode's Current OpenTelemetry Support (Source Analysis)
 

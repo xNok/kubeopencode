@@ -801,4 +801,4 @@ Use Shipwright CRDs for build lifecycle management.
 - [go-git](https://github.com/go-git/go-git) — Pure Go Git implementation
 - [ADR 0015](archived/0015-repo-as-agent-dynamic-image-building.md) — Dynamic image building (superseded)
 - [ADR 0026](0026-skills.md) — Skills as a top-level Agent field
-- [ADR 0034](0034-plugin-support-and-slack-integration.md) — Plugin support
+- [ADR 0034](archived/0034-plugin-support-and-slack-integration.md) — Plugin support
