@@ -26,7 +26,6 @@ ADRs document significant architectural and design decisions along with their co
 | 0036 | [Agent Registry — Enterprise Agent Asset Management and Visual Agent Assembly](0036-agent-registry.md) | 2026-05-07 | Needs revisiting |
 | 0042 | [OpenCode 2.x Server Authentication and Per-Invocation Permissions](0042-opencode2-auth-and-permissions.md) | 2026-12-06 | |
 | 0043 | [Native Git Worktree Isolation for Concurrent Tasks](0043-opencode2-worktree-isolation.md) | 2026-12-06 | |
-| 0044 | [Zero-Scan Task Telemetry (Cost, Tokens, Diffs, and Memory)](0044-opencode2-zero-scan-telemetry.md) | 2026-12-06 | |
 | 0045 | [OpenCode 2.x Session Hygiene, Native Web UI Proxy, and Live Config Reload](0045-opencode2-session-hygiene-webui-reload.md) | 2026-12-06 | |
 
 ## Archived ADRs
@@ -34,7 +33,7 @@ ADRs document significant architectural and design decisions along with their co
 Archived ADRs are in [`archived/`](archived/). They include:
 
 - **Superseded**: Decisions replaced by newer ADRs or absorbed into newer design (`0002`, `0011`, `0012`, `0013`, `0015`, `0017`, `0023`, `0031`)
-- **Fully Implemented / Absorbed**: Decisions absorbed into code and `AGENTS.md` (`0001`, `0006`–`0010`, `0014`, `0018`–`0019`, `0021`–`0022`, `0024`–`0028`, `0029`, `0033`, `0034` Part 1, `0037`–`0038`)
+- **Fully Implemented / Absorbed**: Decisions absorbed into code and `AGENTS.md` (`0001`, `0006`–`0010`, `0014`, `0018`–`0019`, `0021`–`0022`, `0024`–`0028`, `0029`, `0033`, `0034` Part 1, `0037`–`0038`, `0044`)
 - **Research / Informational / Roadmap**: Analysis and roadmap documents with no direct code impact (`0020`, `0032`, `0039`, `0041`)
 
 ### Archive Policy

@@ -100,6 +100,13 @@ integration-test:
 		go test -v -tags=integration ./internal/controller/... -coverprofile cover.out
 .PHONY: integration-test
 
+# OpenCode harness integration tests validate KubeOpenCode against a real pinned
+# OpenCode binary backed by an in-process deterministic mock LLM provider.
+opencode-integration-test:
+	OPENCODE_BIN="$$(LOCALBIN=$(LOCALBIN) ./ci/opencode/ensure-opencode.sh)" \
+		go test -v -tags=opencode_integration ./internal/controller/...
+.PHONY: opencode-integration-test
+
 # Clean
 clean:
 	rm -rf bin/

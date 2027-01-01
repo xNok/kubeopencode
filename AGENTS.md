@@ -87,6 +87,10 @@ Stop running Tasks via annotation: `kubectl annotate task <name> kubeopencode.io
 
 Automatic cleanup via `KubeOpenCodeConfig` (cluster-scoped singleton named `cluster`): `ttlSecondsAfterFinished` and/or `maxRetainedTasks` per namespace.
 
+### Task Telemetry
+
+On OpenCode 2.x, `TaskReconciler.resolveSessionInfo` reads `session.Tokens` and `session.Cost` directly (zero-scan, without fetching `/api/session/:id/message`) and uses lightweight `GetSessionDiff` when `session.Summary` is absent; `AggregateMessageStats` is retained strictly as an OpenCode 1.x fallback. `OpenCodeClient` enforces a 10 MiB bounded HTTP response cap (`readBoundedBody`) to protect controller memory. The controller exports Prometheus counters `kubeopencode_task_cost_dollars_total` and `kubeopencode_task_tokens_total` (recorded once per resolved Task summary). See `docs/adr/archived/0044-opencode2-zero-scan-telemetry.md`.
+
 ### CronTask (Scheduled Execution)
 
 CronTask creates Tasks on a cron schedule. Key fields: `schedule` (cron expression), `timeZone`, `concurrencyPolicy` (Allow/Forbid/Replace, default Forbid), `startingDeadlineSeconds` (optional, seconds to wait before skipping a missed schedule), `maxRetainedTasks` (blocks creation when reached, default 10), `suspend`, `taskTemplate`.
@@ -331,9 +335,10 @@ make update-crds    # Generates to deploy/crds/ and charts/kubeopencode/template
 
 ## Testing Guidelines
 
-Three-tier strategy: unit (`make test`), integration (`make integration-test`, uses envtest), E2E (`make e2e-test`, uses Kind).
+Three-tier strategy: unit (`make test`), integration (`make integration-test` using envtest, and `make opencode-integration-test` using a real pinned OpenCode binary + mock LLM), E2E (`make e2e-test`, uses Kind).
 
 - Integration tests use `//go:build integration` tag (standard Kubernetes ecosystem pattern)
+- OpenCode harness integration tests use `//go:build opencode_integration` and share `internal/testutil/mockllm` + `internal/testutil/opencodeharness` (binary cached via `ci/opencode/ensure-opencode.sh` matching `agents/Makefile` `OPENCODE_VERSION`)
 - Integration test files live alongside source code in `internal/controller/`
 - E2E tests in `e2e/` directory
 
