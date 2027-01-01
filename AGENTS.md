@@ -335,9 +335,10 @@ make update-crds    # Generates to deploy/crds/ and charts/kubeopencode/template
 
 ## Testing Guidelines
 
-Three-tier strategy: unit (`make test`), integration (`make integration-test`, uses envtest), E2E (`make e2e-test`, uses Kind).
+Three-tier strategy: unit (`make test`), integration (`make integration-test` using envtest, and `make opencode-integration-test` using a real pinned OpenCode binary + mock LLM), E2E (`make e2e-test`, uses Kind).
 
 - Integration tests use `//go:build integration` tag (standard Kubernetes ecosystem pattern)
+- OpenCode harness integration tests use `//go:build opencode_integration` and share `internal/testutil/mockllm` + `internal/testutil/opencodeharness` (binary cached via `ci/opencode/ensure-opencode.sh` matching `agents/Makefile` `OPENCODE_VERSION`)
 - Integration test files live alongside source code in `internal/controller/`
 - E2E tests in `e2e/` directory
 

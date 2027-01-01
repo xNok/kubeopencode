@@ -74,6 +74,29 @@ jobs:
       - name: Run integration tests
         run: make integration-test
 
+  opencode-integration-test:
+    name: OpenCode Harness Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Cache OpenCode binary
+        uses: actions/cache@v4
+        with:
+          path: |
+            bin/opencode
+            bin/.opencode-version
+          key: ${{ runner.os }}-${{ runner.arch }}-opencode-${{ hashFiles('agents/Makefile') }}
+
+      - name: Run OpenCode harness integration tests
+        run: make opencode-integration-test
+
   e2e-test:
     name: "E2E (${{ matrix.label }})"
     if: contains(github.event.pull_request.labels.*.name, 'run-e2e')

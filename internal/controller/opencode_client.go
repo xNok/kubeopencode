@@ -98,9 +98,20 @@ type OpenCodeCacheUsage struct {
 
 // OpenCodeFileDiff represents file changes in a session (OpenCode 2.x).
 type OpenCodeFileDiff struct {
-	Path      string `json:"path"`
+	File      string `json:"file,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Status    string `json:"status,omitempty"`
 	Additions int32  `json:"additions"`
 	Deletions int32  `json:"deletions"`
+}
+
+// FilePath returns the changed file path, preferring OpenCode 2.x's "file" field
+// and falling back to the legacy "path" field.
+func (d OpenCodeFileDiff) FilePath() string {
+	if d.File != "" {
+		return d.File
+	}
+	return d.Path
 }
 
 // AssistantMessageData is the aggregated stats output used by resolveSessionInfo.

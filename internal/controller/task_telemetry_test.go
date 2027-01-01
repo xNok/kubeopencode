@@ -109,6 +109,9 @@ func TestResolveSessionInfo_V2ZeroScan(t *testing.T) {
 
 	costBefore := counterValue(t, TaskCostDollarsTotal.WithLabelValues(ns, agentName))
 	inputBefore := counterValue(t, TaskTokensTotal.WithLabelValues(ns, agentName, "input"))
+	outputBefore := counterValue(t, TaskTokensTotal.WithLabelValues(ns, agentName, "output"))
+	reasoningBefore := counterValue(t, TaskTokensTotal.WithLabelValues(ns, agentName, "reasoning"))
+	cacheBefore := counterValue(t, TaskTokensTotal.WithLabelValues(ns, agentName, "cache"))
 
 	r.resolveSessionInfo(context.Background(), task)
 
@@ -138,11 +141,23 @@ func TestResolveSessionInfo_V2ZeroScan(t *testing.T) {
 
 	costDelta := counterValue(t, TaskCostDollarsTotal.WithLabelValues(ns, agentName)) - costBefore
 	inputDelta := counterValue(t, TaskTokensTotal.WithLabelValues(ns, agentName, "input")) - inputBefore
+	outputDelta := counterValue(t, TaskTokensTotal.WithLabelValues(ns, agentName, "output")) - outputBefore
+	reasoningDelta := counterValue(t, TaskTokensTotal.WithLabelValues(ns, agentName, "reasoning")) - reasoningBefore
+	cacheDelta := counterValue(t, TaskTokensTotal.WithLabelValues(ns, agentName, "cache")) - cacheBefore
 	if costDelta != 0.25 {
 		t.Errorf("TaskCostDollarsTotal delta = %v, want 0.25", costDelta)
 	}
 	if inputDelta != 500 {
 		t.Errorf("TaskTokensTotal(input) delta = %v, want 500", inputDelta)
+	}
+	if outputDelta != 120 {
+		t.Errorf("TaskTokensTotal(output) delta = %v, want 120", outputDelta)
+	}
+	if reasoningDelta != 30 {
+		t.Errorf("TaskTokensTotal(reasoning) delta = %v, want 30", reasoningDelta)
+	}
+	if cacheDelta != 250 {
+		t.Errorf("TaskTokensTotal(cache) delta = %v, want 250", cacheDelta)
 	}
 
 	// Re-reconcile when Summary is already populated must not double-count metrics.
@@ -220,5 +235,175 @@ func TestResolveSessionInfo_V1Fallback(t *testing.T) {
 	}
 	if task.Status.Session.Summary == nil || task.Status.Session.Summary.Cost != "0.040000" || task.Status.Session.Summary.MessageCount != 1 {
 		t.Errorf("unexpected v1 fallback summary: %+v", task.Status.Session.Summary)
+	}
+}
+
+func TestResolveSessionInfo_V2InlineSummarySkipsDiff(t *testing.T) {
+	const (
+		ns        = "ns-v2-inline-summary"
+		agentName = "agent-v2-inline-summary"
+		title     = "kubeopencode/ns-v2-inline-summary/task-1/11111111"
+	)
+
+	var diffCalled, messageCalled bool
+	cost := 0.12
+	v2Session := OpenCodeSession{
+		ID:    "ses_inline",
+		Title: title,
+		Cost:  &cost,
+		Summary: &struct {
+			Additions int32 `json:"additions"`
+			Deletions int32 `json:"deletions"`
+			Files     int32 `json:"files"`
+		}{
+			Files:     3,
+			Additions: 40,
+			Deletions: 12,
+		},
+	}
+	v2Session.Time.Created = 1000
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/session":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"data": []OpenCodeSession{v2Session},
+			})
+		case "/api/session/ses_inline/diff", "/session/ses_inline/diff":
+			diffCalled = true
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/api/session/ses_inline/message", "/session/ses_inline/message":
+			messageCalled = true
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	s := runtime.NewScheme()
+	_ = corev1.AddToScheme(s)
+	_ = kubeopenv1alpha1.AddToScheme(s)
+
+	agent := &kubeopenv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: agentName, Namespace: ns},
+		Spec:       kubeopenv1alpha1.AgentSpec{WorkspaceDir: "/workspace"},
+		Status:     kubeopenv1alpha1.AgentStatus{Ready: true, URL: srv.URL},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(agent).WithStatusSubresource(agent).Build()
+
+	r := &TaskReconciler{
+		Client:   c,
+		Scheme:   s,
+		ocClient: NewOpenCodeClient(),
+	}
+
+	task := &kubeopenv1alpha1.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: "task-1", Namespace: ns},
+		Status: kubeopenv1alpha1.TaskExecutionStatus{
+			AgentRef: &kubeopenv1alpha1.AgentReference{Name: agentName},
+			Session:  &kubeopenv1alpha1.SessionInfo{Title: title},
+		},
+	}
+
+	r.resolveSessionInfo(context.Background(), task)
+
+	if diffCalled {
+		t.Error("expected /diff not to be called when session.Summary is already populated")
+	}
+	if messageCalled {
+		t.Error("expected /message not to be called on OpenCode 2.x")
+	}
+	sum := task.Status.Session.Summary
+	if sum == nil || sum.FilesChanged != 3 || sum.Additions != 40 || sum.Deletions != 12 {
+		t.Errorf("unexpected inline summary: %+v", sum)
+	}
+	if sum.Cost != "0.120000" {
+		t.Errorf("Summary.Cost = %q, want 0.120000", sum.Cost)
+	}
+}
+
+func TestResolveSessionInfo_V2DiffErrorDegradesGracefully(t *testing.T) {
+	const (
+		ns        = "ns-v2-diff-err"
+		agentName = "agent-v2-diff-err"
+		title     = "kubeopencode/ns-v2-diff-err/task-1/22222222"
+	)
+
+	cost := 0.08
+	v2Session := OpenCodeSession{
+		ID:    "ses_differr",
+		Title: title,
+		Cost:  &cost,
+		Tokens: &struct {
+			Input     int64              `json:"input"`
+			Output    int64              `json:"output"`
+			Reasoning int64              `json:"reasoning"`
+			Cache     OpenCodeCacheUsage `json:"cache"`
+		}{
+			Input:  100,
+			Output: 25,
+		},
+	}
+	v2Session.Time.Created = 1000
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/session":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"data": []OpenCodeSession{v2Session},
+			})
+		case "/api/session/ses_differr/diff":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	s := runtime.NewScheme()
+	_ = corev1.AddToScheme(s)
+	_ = kubeopenv1alpha1.AddToScheme(s)
+
+	agent := &kubeopenv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: agentName, Namespace: ns},
+		Spec:       kubeopenv1alpha1.AgentSpec{WorkspaceDir: "/workspace"},
+		Status:     kubeopenv1alpha1.AgentStatus{Ready: true, URL: srv.URL},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(agent).WithStatusSubresource(agent).Build()
+
+	r := &TaskReconciler{
+		Client:   c,
+		Scheme:   s,
+		ocClient: NewOpenCodeClient(),
+	}
+
+	task := &kubeopenv1alpha1.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: "task-1", Namespace: ns},
+		Status: kubeopenv1alpha1.TaskExecutionStatus{
+			AgentRef: &kubeopenv1alpha1.AgentReference{Name: agentName},
+			Session:  &kubeopenv1alpha1.SessionInfo{Title: title},
+		},
+	}
+
+	costBefore := counterValue(t, TaskCostDollarsTotal.WithLabelValues(ns, agentName))
+	inputBefore := counterValue(t, TaskTokensTotal.WithLabelValues(ns, agentName, "input"))
+
+	r.resolveSessionInfo(context.Background(), task)
+
+	sum := task.Status.Session.Summary
+	if sum == nil || sum.Cost != "0.080000" || sum.TokenUsage == nil || sum.TokenUsage.Input != 100 || sum.TokenUsage.Output != 25 {
+		t.Fatalf("expected cost/tokens preserved when /diff fails, got %+v", sum)
+	}
+	if sum.FilesChanged != 0 || sum.Additions != 0 || sum.Deletions != 0 {
+		t.Errorf("expected zero diff counts when /diff fails, got %+v", sum)
+	}
+	if got := counterValue(t, TaskCostDollarsTotal.WithLabelValues(ns, agentName)) - costBefore; got != 0.08 {
+		t.Errorf("TaskCostDollarsTotal delta = %v, want 0.08", got)
+	}
+	if got := counterValue(t, TaskTokensTotal.WithLabelValues(ns, agentName, "input")) - inputBefore; got != 100 {
+		t.Errorf("TaskTokensTotal(input) delta = %v, want 100", got)
 	}
 }

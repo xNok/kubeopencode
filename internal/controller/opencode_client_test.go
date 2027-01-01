@@ -290,30 +290,55 @@ func TestGetSessionMessages_V2AndLegacy(t *testing.T) {
 }
 
 func TestGetSessionDiff_V2(t *testing.T) {
-	diffs := []OpenCodeFileDiff{
-		{Path: "main.go", Additions: 10, Deletions: 2},
-	}
+	t.Run("OpenCode 2.x file field", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/session/ses_1/diff" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"data": []map[string]interface{}{
+					{"file": "main.go", "status": "modified", "additions": 10, "deletions": 2},
+				},
+			})
+		}))
+		defer srv.Close()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/session/ses_1/diff" {
-			http.NotFound(w, r)
-			return
+		client := NewOpenCodeClient()
+		got, err := client.GetSessionDiff(context.Background(), srv.URL, "ses_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"data": diffs,
-		})
-	}))
-	defer srv.Close()
+		if len(got) != 1 || got[0].FilePath() != "main.go" || got[0].Status != "modified" || got[0].Additions != 10 || got[0].Deletions != 2 {
+			t.Errorf("expected diff for main.go, got %+v", got)
+		}
+	})
 
-	client := NewOpenCodeClient()
-	got, err := client.GetSessionDiff(context.Background(), srv.URL, "ses_1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(got) != 1 || got[0].Path != "main.go" || got[0].Additions != 10 {
-		t.Errorf("expected diff for main.go, got %+v", got)
-	}
+	t.Run("legacy path field", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/session/ses_1/diff" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"data": []OpenCodeFileDiff{
+					{Path: "legacy.go", Additions: 3, Deletions: 1},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		client := NewOpenCodeClient()
+		got, err := client.GetSessionDiff(context.Background(), srv.URL, "ses_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != 1 || got[0].FilePath() != "legacy.go" || got[0].Additions != 3 {
+			t.Errorf("expected diff for legacy.go, got %+v", got)
+		}
+	})
 }
 
 func TestWithPassword_SendsBasicAuth(t *testing.T) {
@@ -351,6 +376,14 @@ func TestWithPassword_SendsBasicAuth(t *testing.T) {
 }
 
 func TestOpenCodeSession_DirectStats(t *testing.T) {
+	var nilSession *OpenCodeSession
+	if nilSession.HasDirectStats() {
+		t.Error("expected nil session to report HasDirectStats=false")
+	}
+	if nilSession.DirectStats() != nil {
+		t.Error("expected nil DirectStats for nil session")
+	}
+
 	v1 := newSession("ses_v1", "t", 100)
 	if v1.HasDirectStats() {
 		t.Error("expected v1 session without cost/tokens to report HasDirectStats=false")
@@ -389,23 +422,105 @@ func TestOpenCodeSession_DirectStats(t *testing.T) {
 	if stats.Tokens.Input != 1000 || stats.Tokens.Output != 250 || stats.Tokens.Reasoning != 50 || stats.Tokens.Cache != 500 {
 		t.Errorf("unexpected token counts: %+v", stats.Tokens)
 	}
+
+	costOnly := newSession("ses_cost", "t", 100)
+	c := 0.05
+	costOnly.Cost = &c
+	if !costOnly.HasDirectStats() {
+		t.Fatal("expected cost-only session to report HasDirectStats=true")
+	}
+	if got := costOnly.DirectStats(); got == nil || got.Cost != 0.05 || got.Tokens.Input != 0 {
+		t.Errorf("unexpected cost-only DirectStats: %+v", got)
+	}
+
+	tokensOnly := newSession("ses_tok", "t", 100)
+	tokensOnly.Tokens = &struct {
+		Input     int64              `json:"input"`
+		Output    int64              `json:"output"`
+		Reasoning int64              `json:"reasoning"`
+		Cache     OpenCodeCacheUsage `json:"cache"`
+	}{
+		Input:  42,
+		Output: 8,
+	}
+	if !tokensOnly.HasDirectStats() {
+		t.Fatal("expected tokens-only session to report HasDirectStats=true")
+	}
+	if got := tokensOnly.DirectStats(); got == nil || got.Cost != 0 || got.Tokens.Input != 42 || got.Tokens.Output != 8 {
+		t.Errorf("unexpected tokens-only DirectStats: %+v", got)
+	}
 }
 
 func TestOpenCodeClient_BoundedResponse(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(strings.Repeat("x", 128)))
-	}))
-	defer srv.Close()
+	t.Run("exact limit succeeds", func(t *testing.T) {
+		got, err := readBoundedBody(strings.NewReader(strings.Repeat("a", 64)), 64)
+		if err != nil {
+			t.Fatalf("expected exact limit to succeed, got: %v", err)
+		}
+		if len(got) != 64 {
+			t.Errorf("len = %d, want 64", len(got))
+		}
+	})
 
-	client := NewOpenCodeClient()
-	client.maxResponseBytes = 64
+	t.Run("limit plus one fails", func(t *testing.T) {
+		_, err := readBoundedBody(strings.NewReader(strings.Repeat("a", 65)), 64)
+		if err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+			t.Fatalf("expected size error for limit+1, got: %v", err)
+		}
+	})
 
-	_, err := client.getWithFallback(context.Background(), srv.URL+"/api/session", "")
-	if err == nil {
-		t.Fatal("expected error for oversized response, got nil")
-	}
-	if !strings.Contains(err.Error(), "exceeds maximum allowed size") {
-		t.Errorf("unexpected error: %v", err)
-	}
+	t.Run("non-positive limit uses default", func(t *testing.T) {
+		got, err := readBoundedBody(strings.NewReader("hello"), 0)
+		if err != nil || string(got) != "hello" {
+			t.Fatalf("expected default limit to read hello, got %q (err=%v)", string(got), err)
+		}
+	})
+
+	t.Run("oversized primary response fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(strings.Repeat("x", 128)))
+		}))
+		defer srv.Close()
+
+		client := NewOpenCodeClient()
+		client.maxResponseBytes = 64
+
+		_, err := client.getWithFallback(context.Background(), srv.URL+"/api/session", "")
+		if err == nil {
+			t.Fatal("expected error for oversized response, got nil")
+		}
+		if !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("oversized legacy fallback response fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/session" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(strings.Repeat("y", 128)))
+		}))
+		defer srv.Close()
+
+		client := NewOpenCodeClient()
+		client.maxResponseBytes = 64
+
+		_, err := client.getWithFallback(context.Background(), srv.URL+"/api/session", srv.URL+"/session")
+		if err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+			t.Fatalf("expected oversized legacy response error, got: %v", err)
+		}
+	})
+
+	t.Run("WithPassword preserves maxResponseBytes", func(t *testing.T) {
+		base := NewOpenCodeClient()
+		base.maxResponseBytes = 42
+		authed := base.WithPassword("pw")
+		if authed.maxResponseBytes != 42 {
+			t.Errorf("WithPassword maxResponseBytes = %d, want 42", authed.maxResponseBytes)
+		}
+	})
 }
