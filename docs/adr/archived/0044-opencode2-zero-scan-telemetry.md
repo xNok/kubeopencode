@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented (Refines [ADR 0035](0035-task-session-integration.md); complements [ADR 0040](0040-opentelemetry-metrics-observability.md))
+Implemented (Refines [ADR 0035](../0035-task-session-integration.md); complements [ADR 0040](../0040-opentelemetry-metrics-observability.md))
 
 ## Date
 
@@ -14,7 +14,7 @@ Implemented (Refines [ADR 0035](0035-task-session-integration.md); complements [
 
 ## Context
 
-In [ADR 0035](0035-task-session-integration.md), `TaskReconciler.resolveSessionInfo` (`internal/controller/task_controller.go`) populates `Task.status.session.summary` (token counts, cost, message count, file diffs) by calling `OpenCodeClient.AggregateMessageStats`. That implementation:
+In [ADR 0035](../0035-task-session-integration.md), `TaskReconciler.resolveSessionInfo` (`internal/controller/task_controller.go`) populates `Task.status.session.summary` (token counts, cost, message count, file diffs) by calling `OpenCodeClient.AggregateMessageStats`. That implementation:
 
 1. Downloads the **entire** `/api/session/:id/message` JSON array (all prompts, assistant responses, tool outputs, and parts) into controller memory on Task completion.
 2. Iterates every message in Go to sum `cost` and `tokens`.
@@ -23,7 +23,7 @@ In [ADR 0035](0035-task-session-integration.md), `TaskReconciler.resolveSessionI
 OpenCode 2.x directly exposes aggregated telemetry without transferring or scanning message bodies:
 - `GET /api/session/:id` (and `/api/session?search=...`) returns `session.Tokens`, `session.Cost`, `session.Summary` (`Additions`, `Deletions`, `Files`), and lightweight metadata directly on the `OpenCodeSession` object (structs already partially modeled in `internal/controller/opencode_client.go`).
 - `GET /api/session/:id/diff` returns concise per-file diff summaries without full conversation payloads.
-- OpenTelemetry Layer 1–3 ([ADR 0040](0040-opentelemetry-metrics-observability.md)) already streams per-LLM-call spans and token metrics out-of-band.
+- OpenTelemetry Layer 1–3 ([ADR 0040](../0040-opentelemetry-metrics-observability.md)) already streams per-LLM-call spans and token metrics out-of-band.
 
 ## Decision
 
@@ -53,7 +53,7 @@ Eliminate full message-history downloads and stdout/output scanning in the contr
   - Records `kubeopencode_task_cost_dollars_total` and `kubeopencode_task_tokens_total` once upon initial `SessionSummary` resolution (guarded against double-counting on repeated reconciles).
 - [x] **Tests**:
   - Unit tests in `opencode_client_test.go` and `task_telemetry_test.go` asserting `/message` is **never called** when 2.x `session.Tokens`/`session.Cost` are present, verifying 1.x fallback, and verifying bounded response errors.
-- [x] **Docs**: Updated `docs/adr/0035-task-session-integration.md`, `docs/adr/README.md`, and `docs/opencode-2.x-migration.md`.
+- [x] **Docs**: Updated `docs/adr/0035-task-session-integration.md`, `docs/adr/README.md`, `docs/opencode-2.x-migration.md`, archived this ADR under `docs/adr/archived/`, and summarized key decisions in `AGENTS.md`.
 
 ## Consequences
 
